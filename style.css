@@ -35,6 +35,7 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 /* The 3D renderer writes the canvas's pixel size into its style (twice or three times the screen on a phone),
    which zoomed the camera picture in. !important keeps it exactly the size of the screen. */
 #xr { position: fixed; inset: 0; width: 100% !important; height: 100% !important; z-index: 0; display: block; touch-action: none; }
+#fx { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
 
 /* Aiming dot before placing, and the scanning frame for the hunt */
 .reticle { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; border: 3px solid rgba(255, 255, 255, 0.95); box-shadow: 0 0 0 2px rgba(117, 81, 204, 0.7); pointer-events: none !important; }

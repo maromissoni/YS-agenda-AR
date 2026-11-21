@@ -1,8 +1,8 @@
 // Youth Speak AR - web app.
 // Flow: Start -> point at the floor, then aim where the wall meets the floor and tap "Place here" -> the logo animates in, pinned in the room, and loops
 //       -> tap the logo -> the agenda opens -> tap a session -> brief -> directions.
-//       Portal (bottom bar): rings burst out of the logo; when the camera sees a person they fly over and swirl
-//       around them (person-worker.js, MoveNet); take a photo.
+//       Line around a person: as soon as the camera sees someone, a patterned line winds around them
+//       (person-worker.js, MoveNet). The portal (rings around a person) is in the code but switched off.
 //       Scavenger hunt: point the camera at the real pen -> a trained image model recognises it -> claim points.
 //
 // World tracking: 8th Wall XR Engine (lib/xr). This product includes the XR Engine software developed by
@@ -14,7 +14,7 @@ import * as THREE from 'three';
 
 window.THREE = THREE; // the XR engine's three.js module looks for THREE here
 
-const APP_VERSION = 'v13';
+const APP_VERSION = 'v14';
 
 // Size: when placed, the agenda card fills this share of the screen width (0.5 = half).
 // Larger = bigger agenda. With the brief open, card + brief together fill about twice this.
@@ -115,6 +115,7 @@ function sizeCanvas() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(window.innerWidth * dpr);
   canvas.height = Math.round(window.innerHeight * dpr);
+  sizeFx();
 }
 
 async function start() {
@@ -172,7 +173,11 @@ async function start() {
         camera.position.set(0, EYE_HEIGHT_M, 0);
         XR8.XrController.updateCameraProjectionMatrix({ origin: camera.position, facing: camera.quaternion });
         attachStage(scene, renderer);
-        buildPortal(scene);
+        // PORTAL - switched off for now. To bring it back, remove the // in front of the next line
+        // and in front of the portal lines in updateChrome() and under "wire up", and the <!-- --> around
+        // the Portal and Take photo buttons in index.html.
+        // buildPortal(scene);
+        setTimeout(() => { if (!personFinding) startPersonFinder(); }, 6000);
         running = true;
         runningSince = Date.now();
         clearTimeout(slowNote);
@@ -194,6 +199,8 @@ async function start() {
         }
         const ready = trackingReady();
         if (ready !== wasReady) { wasReady = ready; updateChrome(); }
+        // The person finder starts once the room tracking has settled, so it never disturbs it.
+        if (ready && !personFinding) startPersonFinder();
         if (!xrCamera) return;
         logo.draw();
         updateStage();
@@ -205,6 +212,7 @@ async function start() {
         renderedFrames++;
         if (photoWanted) capturePhoto();
         if (personFinding) grabPersonFrame();
+        drawBodyLine();
         if (scanning) grabScanFrame();
       },
       onException: (e) => {
@@ -1154,7 +1162,7 @@ function loadPersonFinder() {
   if (personWorker) personWorker.terminate();
   personState = 'loading';
   try {
-    personWorker = new Worker('person-worker.js?v=13');
+    personWorker = new Worker('person-worker.js?v=14');
   } catch (e) {
     console.warn('Person finder:', e);
     personState = 'error';
@@ -1181,6 +1189,7 @@ function grabPersonFrame() {
   const now = Date.now();
   if (personBusy && now - personBusySince > 3000) personBusy = false;
   if (!personFinding || personState !== 'ready' || personBusy || now - personLastGrab < PERSON_EVERY_MS) return;
+  if (scanning || currentSheet || document.hidden) return; // pause while the pen is searched for or a panel is open
   const v = cameraVideo;
   if (!v || v.readyState < 2 || !v.videoWidth || !xrCamera) return;
   personLastGrab = now;
@@ -1232,6 +1241,15 @@ function handlePose({ points, id, ms }) {
   window.__lastPose = { torso: Number(torso.toFixed(2)), ms };
   if (torso < 0.3 || ls.score < 0.25 || rs.score < 0.25) return; // no clear person in view
 
+  // For the line around the person: all body points in screen pixels.
+  const screen = [];
+  for (let k = 0; k < 17; k++) {
+    const q = r(k);
+    screen.push({ x: q.sx * window.innerWidth, y: q.sy * window.innerHeight, s: q.score });
+  }
+  setBodyPoints(screen);
+  const wasFound = person.found;
+
   const cam = req.camPos;
   const la = r(KP.lAnkle), ra = r(KP.rAnkle), nose = r(KP.nose);
   const feet = [la, ra].filter((a) => a.score > 0.3);
@@ -1266,7 +1284,7 @@ function handlePose({ points, id, ms }) {
   person.lastSeen = performance.now();
   person.how = how;
   person.screen = { x: Number(((ls.sx + rs.sx) / 2).toFixed(2)), y: Number(((ls.sy + lh.sy) / 2).toFixed(2)) };
-  updateChrome();
+  if (!wasFound) updateChrome();
 }
 
 function updatePerson(dt, now) {
@@ -1329,6 +1347,283 @@ function showPhoto() {
     el('p', { class: 'muted' }, 'You can also press and hold the photo to save it.'),
     el('button', { class: 'btn', onclick: closeSheet }, 'Back to the portal'),
   );
+}
+
+// ---------------------------------------------------------------- the line around a person
+// As soon as the camera is on, the person finder (person-worker.js, MoveNet) looks for a person a few
+// times a second. When it sees one, a patterned Youth Speak line winds around them: a spiral round the
+// head, out along each arm and back, down the body, and in figure-eights between the legs. Where the
+// line goes behind the body it is hidden by a simple body shape, so it looks like it wraps around them.
+// It is drawn on a see-through layer over the camera picture (#fx), in screen pixels.
+
+const LINE_LOOP_S = 9;           // seconds for the head of the line to go once around the whole route
+const LINE_LENGTH = 0.42;        // how much of the route the line covers at a time (0..1)
+const LINE_SAMPLES = 260;
+const LINE_COLOURS = { edge: '#2b1a66', body: '#7551cc', stripe: '#ffffff' };
+const KP_SMOOTH_MS = 70;         // smoothing of the body points (higher = calmer but slower to follow)
+
+const body2d = {
+  points: Array.from({ length: 17 }, () => ({ x: 0, y: 0, s: 0, tx: 0, ty: 0, ts: 0 })),
+  presence: 0,     // 0..1, fades in when someone is found and out when they are lost
+  seenAt: 0,
+  route: null,     // the sections of the route, rebuilt every frame from the body points
+  length: 0,
+};
+let fxCanvas = null, fxCtx = null, fxBack = null, fxBackCtx = null, fxDpr = 1;
+
+function sizeFx() {
+  fxCanvas = fxCanvas || $('#fx');
+  if (!fxCanvas) return;
+  fxDpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.round(window.innerWidth * fxDpr), h = Math.round(window.innerHeight * fxDpr);
+  if (fxCanvas.width !== w || fxCanvas.height !== h) { fxCanvas.width = w; fxCanvas.height = h; }
+  fxCtx = fxCanvas.getContext('2d');
+  if (!fxBack) fxBack = document.createElement('canvas');
+  if (fxBack.width !== w || fxBack.height !== h) { fxBack.width = w; fxBack.height = h; }
+  fxBackCtx = fxBack.getContext('2d');
+}
+
+// New body points from the person finder, already in screen pixels.
+function setBodyPoints(screenPoints) {
+  for (let i = 0; i < 17; i++) {
+    const p = body2d.points[i], q = screenPoints[i];
+    p.tx = q.x; p.ty = q.y; p.ts = q.s;
+    if (body2d.presence < 0.05 || p.s < 0.1) { p.x = q.x; p.y = q.y; } // jump, don't glide in from far away
+  }
+  body2d.seenAt = performance.now();
+}
+
+function smoothBodyPoints(dt) {
+  const f = 1 - Math.exp(-dt / KP_SMOOTH_MS);
+  for (const p of body2d.points) {
+    p.x += (p.tx - p.x) * f;
+    p.y += (p.ty - p.y) * f;
+    p.s += (p.ts - p.s) * f;
+  }
+}
+
+const ok = (p, min = 0.3) => p && p.s >= min;
+const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, s: Math.min(a.s, b.s) });
+const dist2d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+// The route around the body, as a list of sections. Each section runs from point A to point B and winds
+// around that line: 'helix' = a spiral round a limb, 'eight' = figure-eights round both legs.
+// A section's turns are whole or half numbers, so every section starts and ends exactly on its line:
+// the sections join up into one continuous loop.
+function buildRoute() {
+  const P = body2d.points;
+  const [nose, lEye, rEye, lEar, rEar, lS, rS, lE, rE, lW, rW, lH, rH, lK, rK, lA, rA] = P;
+  if (!ok(lS) || !ok(rS)) return null;
+  const sw = Math.max(20, dist2d(lS, rS));               // shoulder width in pixels: the size of everything
+  const neck = mid(lS, rS);
+  const route = [];
+  const helix = (A, B, r, turns) => route.push({ kind: 'helix', A, B, r, turns });
+
+  // Head: up from the neck in a spiral and back down.
+  const headPts = [nose, lEye, rEye, lEar, rEar].filter((p) => ok(p, 0.25));
+  if (headPts.length) {
+    const hx = headPts.reduce((a, p) => a + p.x, 0) / headPts.length;
+    const hy = headPts.reduce((a, p) => a + p.y, 0) / headPts.length;
+    const headTop = { x: hx + (hx - neck.x) * 0.55, y: hy + (hy - neck.y) * 0.55 };
+    helix(neck, headTop, sw * 0.5, 1);
+    helix(headTop, neck, sw * 0.58, 1);
+  }
+  // Arms: out along each arm, round the hand and back.
+  for (const [S, E, W] of [[rS, rE, rW], [lS, lE, lW]]) {
+    helix(neck, S, sw * 0.18, 0.5);
+    if (ok(E)) {
+      helix(S, E, sw * 0.34, 1);
+      if (ok(W)) { helix(E, W, sw * 0.3, 1); helix(W, E, sw * 0.4, 1); }
+      helix(E, S, sw * 0.44, 1);
+    }
+    helix(S, neck, sw * 0.18, 0.5);
+  }
+  // Body and legs.
+  if (ok(lH) && ok(rH)) {
+    const hips = mid(lH, rH);
+    helix(neck, hips, sw * 0.78, 1.5);
+    const knees = ok(lK) && ok(rK) ? mid(lK, rK) : null;
+    const ankles = ok(lA, 0.25) && ok(rA, 0.25) ? mid(lA, rA) : null;
+    const feet = ankles || knees;
+    if (feet) {
+      const spreadTop = dist2d(lH, rH) / 2, spreadEnd = ankles ? dist2d(lA, rA) / 2 : dist2d(lK, rK) / 2;
+      const legR = sw * 0.16;
+      route.push({ kind: 'eight', A: hips, B: feet, a0: spreadTop + legR * 1.6, a1: spreadEnd + legR * 1.6, turns: 2 });
+      route.push({ kind: 'eight', A: feet, B: hips, a0: spreadEnd + legR * 2.1, a1: spreadTop + legR * 2.1, turns: 1.5, flip: true });
+    }
+    helix(hips, neck, sw * 0.9, 1);
+  }
+  // Each section's length, to move along the route at an even speed.
+  let total = 0;
+  for (const sec of route) {
+    let len = 0, prev = sectionPoint(sec, 0);
+    for (let i = 1; i <= 24; i++) { const p = sectionPoint(sec, i / 24); len += Math.hypot(p.x - prev.x, p.y - prev.y); prev = p; }
+    sec.len = Math.max(1, len);
+    sec.start = total;
+    total += sec.len;
+  }
+  body2d.length = total;
+  return { route, sw };
+}
+
+// A point on a section (s = 0..1): position on screen + depth (> 0 in front of the body, < 0 behind it).
+function sectionPoint(sec, s) {
+  const dx = sec.B.x - sec.A.x, dy = sec.B.y - sec.A.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len, ny = dx / len;                   // across the line
+  const x0 = sec.A.x + dx * s, y0 = sec.A.y + dy * s;
+  const phi = Math.PI * 2 * sec.turns * s;
+  if (sec.kind === 'eight') {
+    // Figure-eights round both legs: across one leg in front, back behind it, through the gap, round the other.
+    const a = mix(sec.a0, sec.a1, s);
+    const side = Math.sin(phi) * (sec.flip ? -1 : 1);
+    return { x: x0 + nx * a * side, y: y0 + ny * a * side, d: Math.sin(phi) * Math.cos(phi) * (sec.flip ? -1 : 1) };
+  }
+  const o = Math.sin(phi);
+  return { x: x0 + nx * sec.r * o, y: y0 + ny * sec.r * o, d: Math.cos(phi) };
+}
+
+function routePoint(route, u) {
+  const L = body2d.length;
+  let at = ((u % 1) + 1) % 1 * L;
+  for (const sec of route) {
+    if (at <= sec.start + sec.len) return sectionPoint(sec, (at - sec.start) / sec.len);
+  }
+  const last = route.at(-1);
+  return sectionPoint(last, 1);
+}
+
+// A simple body shape (head, chest, arms, legs) used to hide the parts of the line that pass behind the person.
+function paintBodyShape(ctx, sw) {
+  const P = body2d.points;
+  const [nose, , , lEar, rEar, lS, rS, lE, rE, lW, rW, lH, rH, lK, rK, lA, rA] = P;
+  ctx.fillStyle = '#000';
+  ctx.strokeStyle = '#000';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const limb = (pts, w) => {
+    const good = pts.filter((p) => ok(p, 0.25));
+    if (good.length < 2) return;
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(good[0].x, good[0].y);
+    for (const p of good.slice(1)) ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+  };
+  if (ok(nose, 0.25)) {
+    const r = Math.max(sw * 0.24, ok(lEar, 0.25) && ok(rEar, 0.25) ? dist2d(lEar, rEar) * 0.62 : 0);
+    ctx.beginPath(); ctx.arc(nose.x, nose.y - r * 0.15, r, 0, Math.PI * 2); ctx.fill();
+    limb([nose, mid(lS, rS)], sw * 0.3); // neck
+  }
+  if (ok(lH, 0.25) && ok(rH, 0.25)) {
+    ctx.beginPath();
+    ctx.moveTo(lS.x, lS.y); ctx.lineTo(rS.x, rS.y); ctx.lineTo(rH.x, rH.y); ctx.lineTo(lH.x, lH.y);
+    ctx.closePath(); ctx.fill();
+    ctx.lineWidth = sw * 0.22; ctx.stroke();
+  } else {
+    limb([lS, rS], sw * 0.35);
+  }
+  limb([rS, rE, rW], sw * 0.22);
+  limb([lS, lE, lW], sw * 0.22);
+  limb([rH, rK, rA], sw * 0.3);
+  limb([lH, lK, lA], sw * 0.3);
+}
+
+// One stretch of the patterned line: dark edge, purple band, white stripes that run along it.
+const CHUNK = 5; // points per stroke: the width steps down along the line in small pieces
+function strokeLine(ctx, pts, widths, flow) {
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let pass = 0; pass < 3; pass++) {
+    let travelled = 0;
+    for (let i = 0; i < pts.length - 1; i += CHUNK) {
+      const end = Math.min(pts.length - 1, i + CHUNK);
+      const w = widths[end];
+      let seg = 0;
+      ctx.beginPath();
+      ctx.moveTo(pts[i].x, pts[i].y);
+      for (let j = i + 1; j <= end; j++) { ctx.lineTo(pts[j].x, pts[j].y); seg += Math.hypot(pts[j].x - pts[j - 1].x, pts[j].y - pts[j - 1].y); }
+      if (pass === 0) { ctx.setLineDash([]); ctx.strokeStyle = LINE_COLOURS.edge; ctx.lineWidth = w + Math.max(3, w * 0.35); }
+      else if (pass === 1) { ctx.setLineDash([]); ctx.strokeStyle = LINE_COLOURS.body; ctx.lineWidth = w; }
+      else {
+        const dash = Math.max(4, w * 0.9);
+        ctx.setLineDash([dash, dash]);
+        ctx.lineDashOffset = travelled + flow;
+        ctx.strokeStyle = LINE_COLOURS.stripe;
+        ctx.lineWidth = w * 0.5;
+        ctx.lineCap = 'butt';
+      }
+      ctx.stroke();
+      travelled += seg;
+    }
+    ctx.lineCap = 'round';
+  }
+  ctx.setLineDash([]);
+}
+
+let lineDrawnAt = 0;
+function drawBodyLine() {
+  if (!fxCtx) sizeFx();
+  if (!fxCtx) return;
+  const now = performance.now();
+  const dt = lineDrawnAt ? Math.min(100, now - lineDrawnAt) : 16;
+  lineDrawnAt = now;
+  const seen = now - body2d.seenAt < PERSON_LOST_MS && !currentSheet && !scanning;
+  body2d.presence = Math.min(1, Math.max(0, body2d.presence + (seen ? dt / 350 : -dt / 450)));
+  smoothBodyPoints(dt);
+
+  const ctx = fxCtx;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+  if (body2d.presence <= 0) { body2d.route = null; return; }
+  const built = buildRoute();
+  body2d.route = built;
+  if (!built || !built.route.length) return;
+  const { route, sw } = built;
+
+  // The stretch of the route the line covers right now, sampled from its tail to its head.
+  const head = (now / 1000 / LINE_LOOP_S) % 1;
+  const width = Math.min(36, Math.max(8, sw * 0.15));
+  const front = [], back = [];
+  let run = null, runFront = null;
+  for (let i = 0; i <= LINE_SAMPLES; i++) {
+    const t = i / LINE_SAMPLES;
+    const p = routePoint(route, head - LINE_LENGTH * (1 - t));
+    const isFront = p.d >= 0;
+    // Thin tail, full width at the head; a little wider where it passes in front, narrower behind.
+    const w = width * (0.25 + 0.75 * Math.pow(t, 0.7)) * (0.8 + 0.25 * p.d);
+    if (isFront !== runFront) {
+      if (run) run.pts.push(p), run.widths.push(w); // close the gap between front and back pieces
+      run = { pts: [], widths: [] };
+      (isFront ? front : back).push(run);
+      runFront = isFront;
+    }
+    run.pts.push(p);
+    run.widths.push(w);
+  }
+
+  const flow = -(now / 1000) * width * 6; // stripes run towards the head of the line
+  ctx.setTransform(fxDpr, 0, 0, fxDpr, 0, 0);
+  ctx.globalAlpha = body2d.presence;
+
+  // Behind the body: drawn on a separate layer, then the body shape is cut out of it.
+  const bctx = fxBackCtx;
+  bctx.setTransform(1, 0, 0, 1, 0, 0);
+  bctx.clearRect(0, 0, fxBack.width, fxBack.height);
+  bctx.setTransform(fxDpr, 0, 0, fxDpr, 0, 0);
+  for (const r of back) strokeLine(bctx, r.pts, r.widths, flow);
+  bctx.globalCompositeOperation = 'destination-out';
+  paintBodyShape(bctx, sw);
+  bctx.globalCompositeOperation = 'source-over';
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = body2d.presence * 0.9;
+  ctx.drawImage(fxBack, 0, 0);
+
+  // In front of the body.
+  ctx.setTransform(fxDpr, 0, 0, fxDpr, 0, 0);
+  ctx.globalAlpha = body2d.presence;
+  for (const r of front) strokeLine(ctx, r.pts, r.widths, flow);
+  ctx.globalAlpha = 1;
 }
 
 // ---------------------------------------------------------------- animated logo
@@ -1506,7 +1801,7 @@ function ensureModel() {
   modelState = 'loading';
   updateChrome();
   try {
-    worker = new Worker('pen-worker.js?v=13');
+    worker = new Worker('pen-worker.js?v=14');
   } catch (e) {
     console.warn('Hunt worker:', e);
     setModelState('error');
@@ -1825,9 +2120,10 @@ function updateChrome() {
   $('#reticle').hidden = !running || placed || scanning || Boolean(currentSheet);
   $('#scan-frame').hidden = !running || !scanning || Boolean(currentSheet);
   $('#btn-place').hidden = scanning || portalOpen;
-  $('#btn-portal').hidden = !placed || scanning;
-  $('#btn-portal').textContent = portalOpen ? 'Close portal' : 'Portal';
-  $('#btn-photo').hidden = !portalOpen || scanning;
+  // PORTAL - switched off for now:
+  // $('#btn-portal').hidden = !placed || scanning;
+  // $('#btn-portal').textContent = portalOpen ? 'Close portal' : 'Portal';
+  // $('#btn-photo').hidden = !portalOpen || scanning;
   $('#btn-hunt').hidden = portalOpen;
   $('#btn-place').textContent = placed ? 'Move here' : 'Place here';
   $('#btn-place').disabled = !placed && !trackingReady();
@@ -1850,8 +2146,9 @@ $('#xr').addEventListener('pointerup', (e) => {
   onStageTap(e.clientX, e.clientY);
 });
 $('#btn-hunt').addEventListener('click', openHunt);
-$('#btn-portal').addEventListener('click', togglePortal);
-$('#btn-photo').addEventListener('click', takePhoto);
+// PORTAL - switched off for now:
+// $('#btn-portal').addEventListener('click', togglePortal);
+// $('#btn-photo').addEventListener('click', takePhoto);
 $('#btn-stop-scan').addEventListener('click', stopScanning);
 $('#app-version').textContent = APP_VERSION;
 
@@ -1866,7 +2163,8 @@ window.__ysf = {
       sheet: currentSheet, scanning, modelState, frames: renderedFrames, score: score(), found: foundMap(),
       placedInfo, openT: Number(openT.toFixed(2)), briefT: Number(briefT.toFixed(2)),
       portal: portalOpen, portalT: Number(portalT.toFixed(2)), portalBuilt: Boolean(portal),
-      orbitT: Number(orbitT.toFixed(2)), personState,
+      orbitT: Number(orbitT.toFixed(2)), personState, personFinding,
+      line: { presence: Number(body2d.presence.toFixed(2)), sections: body2d.route ? body2d.route.route.length : 0, routePx: Math.round(body2d.length) },
       person: { found: person.found, how: person.how, score: Number(person.score.toFixed(2)), ms: person.ms, screen: person.screen,
         pos: person.pos.toArray().map((n) => Number(n.toFixed(2))), height: Number(person.height.toFixed(2)) },
       photo: lastPhoto ? { bytes: lastPhoto.blob ? lastPhoto.blob.size : 0, length: lastPhoto.url.length } : null };

@@ -4,7 +4,9 @@ An AR agenda and scavenger hunt that runs in the phone's browser (Safari on iPho
 
 **The flow:** point at the floor for a few seconds, then aim the dot where the wall meets the floor and tap **Place here** → the Youth Speak logo animates in, pinned in that spot in the room, and keeps looping → tap the logo → the agenda opens → tap a session for its brief and directions. Walk around it, even behind it: it stays where you put it.
 
-**Portal:** once the logo is placed, tap **Portal** in the bottom bar. Rings in the Youth Speak colours burst out of the logo. Point the camera at a friend: the rings fly over and swirl around them, passing in front of and behind their body, and follow them as they move. Tap **Take photo** to save or share the picture (it gets a small Youth Speak strip at the bottom). If nobody is in view for about 1.5 seconds, the rings fly back to the wall. **Close portal** folds them back into the logo. Opening the agenda also closes it.
+**Line around a person:** as soon as the camera is on, point it at someone. A patterned Youth Speak line (purple with running white stripes) winds around them: a spiral round the head, out along each arm and back, down the body and in figure-eights between the legs. Where it goes behind the person it is hidden, so it looks like it wraps around them, and it follows them as they move. No button needed; it works before and after placing the agenda.
+
+**Portal (switched off for now):** rings that burst out of the logo and swirl around a person. The code is still in `app.js`, just not used. To bring it back: in `app.js`, remove the `//` in front of `buildPortal(scene);` and in front of the lines marked `PORTAL` (in `updateChrome()` and under "wire up"), and in `index.html` remove the `<!--` and `-->` around the Portal and Take photo buttons.
 
 **Scavenger hunt:** point the camera at the real pen. An image model trained on your pen videos recognises it, and Penkala's panel appears.
 
@@ -14,7 +16,7 @@ Everything is free: hosting (GitHub Pages), world tracking (8th Wall XR Engine, 
 
 1. If they are still there from older versions, delete `lib/mindar`, `markers`, `print`, `targets.mind` and `lib/three/addons` in your repository (… menu → Delete). They are no longer used.
 2. Click **Add file → Upload files**, select **everything inside this folder** (Cmd+A) and drag it in. Use Chrome so the folders upload too.
-3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v13**.
+3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v14**.
 
 The first visit downloads about 9 MB (the AR engine), so use Wi-Fi the first time.
 
@@ -37,13 +39,14 @@ Near the middle of `app.js`, in the section *the portal*:
 - `RING_DESIGNS` lists the rings (front first): the pattern (`checker`, `flower`, `text`, `sunburst`, `logos`, `zigzag`, `stripes`, `dots`), the size of the hole, and two colours. `RING_PALETTE` holds the colours.
 - `PORTAL_FRONT_M` is how far the tunnel reaches out from the wall (metres); `PORTAL_CENTRE_M` is the height of its middle near you.
 
-## The person finder (portal)
+## The person finder (line around a person)
 
-`person-model` holds MoveNet Lightning (Google, Apache License 2.0; TensorFlow.js version from the Human library's model collection, MIT). It finds the body points of one person (shoulders, hips, ankles...) a few times a second while the portal is open, and works out where they stand from their feet on the floor. It runs only on the phone: no picture is sent anywhere or stored. It loads when the portal opens (about 5 MB, a few seconds the first time).
+`person-model` holds MoveNet Lightning (Google, Apache License 2.0; TensorFlow.js version from the Human library's model collection, MIT). About 9 times a second it finds 17 body points of one person (head, shoulders, elbows, wrists, hips, knees, ankles). It runs only on the phone: no picture is sent anywhere or stored. It starts a few seconds after the camera, once the room tracking has settled (about 5 MB to load the first time), and pauses while a panel is open or the pen is being searched for.
 
 - It follows one person at a time. In a group, it picks whoever it sees most clearly.
-- Hiding the rings behind the person uses a simple body shape, so arms held far out are not covered.
-- `PERSON_RADIUS_M`, `PERSON_LOST_MS` and `ORBIT_IN_MS` in `app.js` set the body width, how long the rings wait before going back, and how fast they fly over.
+- The line only goes round the parts it can see: if the legs are out of the picture, it skips them.
+- Hiding the line behind the person uses a simple body shape, so it is approximate at the edges.
+- To change the line, see *the line around a person* in `app.js`: `LINE_COLOURS` (colours), `LINE_LOOP_S` (seconds per round, larger = slower), `LINE_LENGTH` (how much of the route is drawn at once), `KP_SMOOTH_MS` (larger = calmer but follows more slowly). The width follows the person's size on screen.
 
 ## The pen detector
 
@@ -94,7 +97,7 @@ Export an `.mp4` (H.264, 16:9, under about 20 seconds and 10 MB), name it `hunt_
 | `videos/` | Hunt character videos |
 | `lib/xr/` | 8th Wall XR Engine (world tracking) and its licence – do not edit |
 | `pen-worker.js` | Runs the pen detector in the background so it never slows down the AR view |
-| `person-model/`, `person-worker.js` | The person finder for the portal (MoveNet), also in the background |
+| `person-model/`, `person-worker.js` | The person finder for the line around a person (MoveNet), also in the background |
 | `lib/three/`, `lib/tf/` | three.js and TensorFlow.js – do not edit |
 | `manifest.webmanifest`, `icons/` | Lets people add the app to their home screen |
 
