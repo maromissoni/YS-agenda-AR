@@ -6,11 +6,13 @@ An AR agenda and scavenger hunt that runs in the phone's browser (Safari on iPho
 
 **AR directions:** on a session's brief, tap **Directions to the room**, then scan the nearest Youth Speak sign (a QR code on the wall). A floating arrow stays in front of you, points the way and shows the distance ("Room 7 · 10 m") all the way to the door; then "You've arrived" with the session. Passing another sign? Scanning it corrects the position (optional). **Show map** opens the floor plan with the route as a backup. Rooms that are not on the floor plan (now Room 6 and Room 10) still get the simple map.
 
-**Line around a person:** as soon as the camera is on, point it at someone. A patterned Youth Speak line (purple with running white stripes) winds around them: a spiral round the head, out along each arm and back, down the body and in figure-eights between the legs. Where it goes behind the person it is hidden, so it looks like it wraps around them, and it follows them as they move. No button needed; it works before and after placing the agenda.
+**Megaphone:** point the phone at a guest. When the camera sees their hand (raise it to "take" the megaphone), the megaphone from the Youth Speak logo appears in it (white with a purple outline, like a sticker), follows the hand and points away from their face. When the guest opens their mouth and talks, the phone's microphone picks up their voice and plays it **loud through the phone's speaker** with a megaphone sound, while the logo's sound arcs and mosaic tiles burst out of the megaphone. No button needed. The first time, the phone asks for the microphone: tap **Allow**. Nothing is recorded or sent anywhere; the voice goes straight from the microphone to the speaker, and only while the guest's mouth is open.
+
+**Line around a person (switched off for now):** the patterned line that wound around a person. The code is still in `app.js`: to bring it back, remove the `//` in front of `drawBodyLine();` (marked `LINE`).
 
 **Portal (switched off for now):** rings that burst out of the logo and swirl around a person. The code is still in `app.js`, just not used. To bring it back: in `app.js`, remove the `//` in front of `buildPortal(scene);` and in front of the lines marked `PORTAL` (in `updateChrome()` and under "wire up"), and in `index.html` remove the `<!--` and `-->` around the Portal and Take photo buttons.
 
-**Scavenger hunt:** point the camera at the real pen. An image model trained on your pen videos recognises it, and Slavoljub Penkala appears **in the room as a hologram**: life-size (head and shoulders), floating above the spot where the pen was found, at about eye height and at least 1.4 m away so he fits on the screen. He is printed in from the bottom by a gold line, tinted in the Youth Speak purples with a glowing outline, scan lines and a flicker, with a beam of light rising from the pen to the glowing pad he floats on. He stays in that spot and turns to face you as you walk around him. **+100 points** pops up above his head (added straight away, only once per object). The subtitles stay fixed at the bottom of the screen; if he is off the screen, a note says which way to turn. At the end: **Keep scanning** or **Hunt list**. **Skip** stops him early.
+**Scavenger hunt:** point the camera at the real pen. An image model trained on your pen videos recognises it, and Slavoljub Penkala appears **in the room, right next to the pen**: life-size (head and shoulders), in the video's own colours, standing on the same surface as the pen with a soft shadow under him. He is placed just far enough away to fit on the screen next to the pen, stays in that spot and turns to face you as you walk around him. **+100 points** pops up above his head (added straight away, only once per object). The subtitles stay fixed at the bottom of the screen; if he is off the screen, a note says which way to turn. At the end: **Keep scanning** or **Hunt list**. **Skip** stops him early.
 
 **Look:** everything follows the YouthSpeak identity V02 "Mozaik": Astro purple #7552CC, Palinić purple #371A69 for text, Marshmallow #AD8AFF, Zlatna #FFC83D and Narančasta #FF914D as accents, Lavanda #F3EFFF as background, mosaic tiles, the "YOUTH SPEAK | powered by AIESEC" lockup. Headlines are in Unbounded ExtraBold (the font embedded in the guidelines PDF), labels in Raleway ExtraBold caps, text in Lato.
 
@@ -20,7 +22,7 @@ Everything is free: hosting (GitHub Pages), world tracking (8th Wall XR Engine, 
 
 1. If they are still there from older versions, delete `lib/mindar`, `markers`, `print`, `targets.mind` and `lib/three/addons` in your repository (… menu → Delete). They are no longer used.
 2. Click **Add file → Upload files**, select **everything inside this folder** (Cmd+A) and drag it in. Use Chrome so the folders upload too.
-3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v17**.
+3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v19**.
 
 The first visit downloads about 9 MB (the AR engine), so use Wi-Fi the first time.
 
@@ -52,14 +54,16 @@ Near the middle of `app.js`, in the section *the portal*:
 - If you move a sign or change `qrSizeCm` / `signHeightM`, print the signs again (ask to regenerate the PDF).
 - Limits: phone tracking drifts a little over long walks; scanning any sign on the way fixes it. Tracking is best in good light; the arrow needs the camera to see the floor and walls.
 
-## The person finder (line around a person)
+## The megaphone (hand and mouth finder)
 
-`person-model` holds MoveNet Lightning (Google, Apache License 2.0; TensorFlow.js version from the Human library's model collection, MIT). About 9 times a second it finds 17 body points of one person (head, shoulders, elbows, wrists, hips, knees, ankles). It runs only on the phone: no picture is sent anywhere or stored. It starts a few seconds after the camera, once the room tracking has settled (about 5 MB to load the first time), and pauses while a panel is open or the pen is being searched for.
+`person-model` holds three small models (all Google, Apache License 2.0; TensorFlow.js versions from the Human library's model collection, MIT): **MoveNet Lightning** (17 body points), **MediaPipe Hands lite** (21 hand points, looked for around each wrist) and **MediaPipe Face Mesh** (468 face points, used for the mouth). About 8 times a second they find the guest, their hand and how open their mouth is. Everything runs only on the phone: no picture or sound is sent anywhere or stored. It starts a few seconds after the camera, once the room tracking has settled (about 9 MB to load the first time), and pauses while a panel is open, the pen is being searched for, Penkala is talking or directions are on.
 
-- It follows one person at a time. In a group, it picks whoever it sees most clearly.
-- The line only goes round the parts it can see: if the legs are out of the picture, it skips them.
-- Hiding the line behind the person uses a simple body shape, so it is approximate at the edges.
-- To change the line, see *the line around a person* in `app.js`: `LINE_COLOURS` (colours), `LINE_LOOP_S` (seconds per round, larger = slower), `LINE_LENGTH` (how much of the route is drawn at once), `KP_SMOOTH_MS` (larger = calmer but follows more slowly). The width follows the person's size on screen.
+- It follows one person at a time. In a group, it picks whoever it sees most clearly. The megaphone stays in the hand it appeared in.
+- The hand is found best when it is raised (wrist above the elbow), facing the camera, 1–3 m away and in good light.
+- Every face has its own "closed mouth" (lips, beards): the app learns it while the guest is quiet, so the first second may be less exact.
+- **Sound:** the voice only plays while the mouth is open *and* the microphone hears talking, so the room noise and the person holding the phone stay quiet. The phone's own speaker can be heard by its microphone and start to howl: the app turns the volume down by itself when that happens. Keep the phone at arm's length from the guest (not right next to their face) and the phone's volume high.
+- iPhone: if the voice comes out quietly (from the ear speaker), update iOS; newer versions let the app keep the sound on the loudspeaker.
+- To change it, see *the megaphone* in `app.js`: `MEGA_GAIN` (how loud), `MOUTH_OPEN` / `MOUTH_CLOSE` (how open the mouth must be), `VOICE_MIN_DB` (how loud the voice must be heard), `MEGA_HAND_SCORE` / `MEGA_RAISED_SCORE` (how sure the hand finder must be), `MEGA_WIDTH_M` (size of the megaphone). The pictures are `logo/megaphone.png` and `logo/megaphone-waves.png`, cut out of `logo/logo.png`; to use another drawing, replace them and update `MEGA_PX` / `WAVES_PX` in `app.js` (where the hand holds it, where the bell is).
 
 ## The pen detector
 
@@ -98,7 +102,7 @@ Phone browsers cannot play a video with a see-through background, so `logo/intro
 
 ## Add the hunt characters
 
-Like the logo, a character video holds two halves side by side (the hologram is drawn from them): the left half is the picture, the right half is a black-and-white cut-out (white = keep). That way he appears without a background on every phone. `videos/penkala.mp4` is made this way from the After Effects export (the black background was cut out automatically). For the next characters, send over the export (black or transparent background) and it gets converted the same way, then set `"video": "videos/<name>.mp4"` and its subtitles in `content.json`.
+Like the logo, a character video holds two halves side by side (the app rebuilds him from them, in the room): the left half is the picture, the right half is a black-and-white cut-out (white = keep). That way he appears without a background on every phone. `videos/penkala.mp4` is made this way from the After Effects export (the black background was cut out automatically). For the next characters, send over the export (black or transparent background) and it gets converted the same way, then set `"video": "videos/<name>.mp4"` and its subtitles in `content.json`.
 
 Sound: iPhones only allow sound after a tap. The app prepares the video on the **Start** and **Find the objects** taps; if the phone still blocks it, the character plays silently with a **Tap for sound** button.
 
@@ -115,7 +119,7 @@ Sound: iPhones only allow sound after a tap. The app prepares the video on the *
 | `lib/xr/` | 8th Wall XR Engine (world tracking) and its licence – do not edit |
 | `pen-worker.js` | Runs the pen detector in the background so it never slows down the AR view |
 | `qr-worker.js`, `lib/qr/` | Reads the QR codes on the direction signs (jsQR), in the background |
-| `person-model/`, `person-worker.js` | The person finder for the line around a person (MoveNet), also in the background |
+| `person-model/`, `person-worker.js` | The hand and mouth finder for the megaphone (MoveNet, Hands, Face Mesh), also in the background |
 | `lib/three/`, `lib/tf/` | three.js and TensorFlow.js – do not edit |
 | `manifest.webmanifest`, `icons/` | Lets people add the app to their home screen |
 
@@ -127,6 +131,6 @@ The pen detector is built on MobileNetV2 from the ONNX Model Zoo (Apache License
 
 The QR reader is jsQR (Apache License 2.0), included in `lib/qr` with its licence.
 
-The person finder is MoveNet SinglePose Lightning by Google (Apache License 2.0), converted for TensorFlow.js in @vladmandic/human-models (MIT).
+The megaphone's finders are MoveNet SinglePose Lightning, MediaPipe Hands (lite) and MediaPipe Face Mesh by Google (Apache License 2.0), converted for TensorFlow.js in @vladmandic/human-models (MIT).
 
 Fonts: Lato (Łukasz Dziedzic), Unbounded (NORD ID) and Raleway (Matt McInerney, Pablo Impallari, Rodrigo Fuenzalida), all SIL Open Font License 1.1 – licences in `fonts/`.

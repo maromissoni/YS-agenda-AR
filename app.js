@@ -15,7 +15,7 @@ import * as THREE from 'three';
 
 window.THREE = THREE; // the XR engine's three.js module looks for THREE here
 
-const APP_VERSION = 'v17';
+const APP_VERSION = 'v19';
 
 // Size: when placed, the agenda card fills this share of the screen width (0.5 = half).
 // Larger = bigger agenda. With the brief open, card + brief together fill about twice this.
@@ -135,6 +135,7 @@ async function start() {
   logo = logo || createLogo();
   logo.prime();
   unlockCharacterVideos();
+  unlockAudio();
 
   button.disabled = true;
   setStatus('Starting the camera...');
@@ -176,6 +177,7 @@ async function start() {
         camera.position.set(0, EYE_HEIGHT_M, 0);
         XR8.XrController.updateCameraProjectionMatrix({ origin: camera.position, facing: camera.quaternion });
         attachStage(scene, renderer);
+        buildMegaphone(scene);
         // PORTAL - switched off for now. To bring it back, remove the // in front of the next line
         // and in front of the portal lines in updateChrome() and under "wire up", and the <!-- --> around
         // the Portal and Take photo buttons in index.html.
@@ -211,7 +213,8 @@ async function start() {
         updateStage();
         updateInView();
         updateAimLabel();
-        updateHologram();
+        updateCharacter3D();
+        updateMegaphone(frameDt());
       },
       onRender: () => {
         if (!xrCamera) return;
@@ -219,7 +222,9 @@ async function start() {
         if (photoWanted) capturePhoto();
         if (personFinding) grabPersonFrame();
         if (nav.active) grabQrFrame();
-        drawBodyLine();
+        // LINE - the patterned line around a person is switched off for now (the megaphone took its place).
+        // To bring it back, remove the // in front of the next line.
+        // drawBodyLine();
         if (scanning) grabScanFrame();
       },
       onException: (e) => {
@@ -230,6 +235,13 @@ async function start() {
   XR8.run({ canvas: $('#xr'), allowedDevices: XR8.XrConfig.device().ANY });
 }
 let wasReady = false;
+let lastUpdateAt = 0;
+function frameDt() {
+  const now = performance.now();
+  const dt = lastUpdateAt ? Math.min(100, now - lastUpdateAt) : 16;
+  lastUpdateAt = now;
+  return dt;
+}
 
 // ---------------------------------------------------------------- the stage, pinned in the room
 // The logo, the agenda card and the brief are drawn with WebGL in the same picture as the camera,
@@ -1266,7 +1278,7 @@ function loadPersonFinder() {
   if (personWorker) personWorker.terminate();
   personState = 'loading';
   try {
-    personWorker = new Worker('person-worker.js?v=16');
+    personWorker = new Worker('person-worker.js?v=19');
   } catch (e) {
     console.warn('Person finder:', e);
     personState = 'error';
@@ -1285,22 +1297,23 @@ function loadPersonFinder() {
     }
   };
   personWorker.onerror = (e) => { console.warn('Person worker error:', e.message); personState = 'error'; updateChrome(); };
-  personWorker.postMessage({ type: 'load', base: new URL('person-model/', location.href).href, wasmBase: new URL('lib/tf/', location.href).href });
+  personWorker.postMessage({ type: 'load', base: new URL('person-model/', location.href).href, wasmBase: new URL('lib/tf/', location.href).href, extras: true });
 }
 
-// The whole camera picture as shown on screen, fitted into the model's 192 x 192 square.
+// The whole camera picture as shown on screen, fitted into a 384 x 384 square (the finder shrinks it for the body
+// and cuts the hand and the face out of it at full detail).
 function grabPersonFrame() {
   const now = Date.now();
   if (personBusy && now - personBusySince > 3000) personBusy = false;
   if (!personFinding || personState !== 'ready' || personBusy || now - personLastGrab < PERSON_EVERY_MS) return;
-  if (scanning || nav.active || currentSheet || document.hidden) return; // pause during the hunt, directions or a panel
+  if (scanning || nav.active || currentSheet || rewardOpen || document.hidden) return; // pause during the hunt, directions or a panel
   const v = cameraVideo;
   if (!v || v.readyState < 2 || !v.videoWidth || !xrCamera) return;
   personLastGrab = now;
   const W = window.innerWidth, H = window.innerHeight, vw = v.videoWidth, vh = v.videoHeight;
   const scale = Math.max(W / vw, H / vh);
   const sw = W / scale, sh = H / scale;           // the part of the video that is on screen
-  const S = 192, fit = S / Math.max(sw, sh);
+  const S = 384, fit = S / Math.max(sw, sh);
   const dw = sw * fit, dh = sh * fit, ox = (S - dw) / 2, oy = (S - dh) / 2;
   if (!personScratch) { personScratch = document.createElement('canvas'); personScratch.width = personScratch.height = S; }
   const ctx = personScratch.getContext('2d', { willReadFrequently: true });
@@ -1317,7 +1330,7 @@ function grabPersonFrame() {
   };
   personBusy = true;
   personBusySince = now;
-  personWorker.postMessage({ type: 'detect', pixels, id: personRequest.id }, [pixels]);
+  personWorker.postMessage({ type: 'detect', pixels, size: S, id: personRequest.id, wantHand: true, wantFace: true }, [pixels]);
 }
 
 // A body point (model coordinates) -> a ray from the camera into the room, as the camera was when the picture was taken.
@@ -1334,10 +1347,12 @@ function floorPoint(origin, dir, floorY = 0) {
   return t > 0 ? origin.clone().addScaledVector(dir, t) : null;
 }
 
-function handlePose({ points, id, ms }) {
+function handlePose(msg) {
+  const { points, id, ms } = msg;
   const req = personRequest;
   if (!req || req.id !== id || !personFinding) return;
   person.ms = ms;
+  handleMegaphone(req, msg);
   const r = (k) => pointRay(req, points, k);
   const ls = r(KP.lShoulder), rs = r(KP.rShoulder), lh = r(KP.lHip), rh = r(KP.rHip);
   const torso = (ls.score + rs.score + lh.score + rh.score) / 4;
@@ -1905,7 +1920,7 @@ function ensureModel() {
   modelState = 'loading';
   updateChrome();
   try {
-    worker = new Worker('pen-worker.js?v=16');
+    worker = new Worker('pen-worker.js?v=19');
   } catch (e) {
     console.warn('Hunt worker:', e);
     setModelState('error');
@@ -2004,23 +2019,22 @@ function onHuntObjectFound(item) {
   showReward(item);
 }
 
-// ---------------------------------------------------------------- the character as a hologram in the room
-// When an object is found, its character appears in the room, floating above the spot where the camera
-// found the object (at least 1.4 m away, so he fits on the screen), life-size (head and shoulders, about 60 cm tall), with his face at about eye height.
-// He stays there like the agenda does: walk around, step back, he keeps floating in the same spot and
-// turns to face you. A beam of light rises from the object to him, and "+100" pops up above his head.
-// The look: the video tinted in the Youth Speak purples, a soft glowing edge, scan lines, a slow flicker,
-// and he is "printed" from the bottom up by a gold line when he appears.
+// ---------------------------------------------------------------- the character in the room, next to the object
+// When an object is found, its character appears in the room right next to it: life-size (head and shoulders,
+// about 60 cm tall), in the video's own colours, standing on the same surface as the object (a table, a shelf).
+// He stays there like the agenda does: walk around, step back, he keeps his spot and turns to face you.
+// "+100" pops up above his head. A soft shadow under him keeps him on the surface.
 
-const HOLO_H = 0.62;                       // height of the bust in metres (life-size head and shoulders)
-const HOLO_MIN_M = 1.4, HOLO_MAX_M = 2.4;  // how far from the phone he floats (so he always fits on screen)
-const HOLO_IN_MS = 1500, HOLO_OUT_MS = 650;
-const HOLO_POINTS_AT_MS = 900, HOLO_POINTS_FOR_MS = 6500;
+const CHAR_H = 0.62;                 // height in metres (life-size head and shoulders)
+const CHAR_MIN_M = 1.1;              // never closer than this to the phone ...
+const CHAR_MAX_M = 2.6;              // ... and never further (normally as far as needed to fit on the screen)
+const CHAR_GAP_M = 0.05;             // extra step to the side of the object
+const CHAR_IN_MS = 550, CHAR_OUT_MS = 450;
+const CHAR_POINTS_AT_MS = 700, CHAR_POINTS_FOR_MS = 6500;
 
 let xrScene = null;
-let holo = null; // see showHologram
+let char3d = null; // see showCharacter3D
 const _hv = new THREE.Vector3(), _hv2 = new THREE.Vector3();
-const hexVec = (h) => new THREE.Color(h);
 
 // Where the object is: the middle of the screen (the detector looks at the middle square), at the depth
 // of the nearest tracked point there, or on the floor, or 70 cm away if the room gives no clue.
@@ -2041,123 +2055,38 @@ function objectPoint() {
   return { point: o.addScaledVector(d, 0.7), how: 'guess' };
 }
 
-function holoBustMaterial(texture) {
+// The video as it is: picture from the left half, see-through where the cut-out (right half) is black.
+function characterMaterial(texture) {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    uniforms: {
-      map: { value: texture },
-      time: { value: 0 },
-      reveal: { value: 0 },
-      fade: { value: 1 },
-      texel: { value: new THREE.Vector2(1 / 412, 1 / 342) },
-      cDeep: { value: hexVec(YS.palinic) },
-      cMain: { value: hexVec(YS.astro) },
-      cLight: { value: hexVec(YS.lavender) },
-      cGlow: { value: hexVec(YS.marsh) },
-      cGold: { value: hexVec(YS.gold) },
-    },
+    uniforms: { map: { value: texture }, opacity: { value: 0 } },
     vertexShader: `
       varying vec2 vUv;
       void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `
-      uniform sampler2D map; uniform float time, reveal, fade; uniform vec2 texel;
-      uniform vec3 cDeep, cMain, cLight, cGlow, cGold;
-      varying vec2 vUv;
-      // The video holds the picture on its left half and the cut-out (white = him) on its right half.
-      float matte(vec2 uv) { uv = clamp(uv, vec2(0.003), vec2(0.997)); return texture2D(map, vec2(0.5 + uv.x * 0.5, uv.y)).r; }
-      vec3 picture(vec2 uv) { uv = clamp(uv, vec2(0.003), vec2(0.997)); return texture2D(map, vec2(uv.x * 0.5, uv.y)).rgb; }
-      float hash(float n) { return fract(sin(n) * 43758.5453); }
+      uniform sampler2D map; uniform float opacity; varying vec2 vUv;
       void main() {
-        vec2 uv = vUv;
-        // now and then a thin band of him slips sideways for a moment (a hologram glitch)
-        float slot = floor(time * 6.0);
-        float glitch = step(0.9, hash(slot)) * step(0.82, hash(floor(uv.y * 40.0) + slot * 13.0));
-        uv.x += glitch * (hash(slot * 7.0) - 0.5) * 0.06;
-
-        float a = matte(uv);
-        vec2 d = texel * 3.0;
-        float near = (matte(uv + vec2(d.x, 0.0)) + matte(uv - vec2(d.x, 0.0)) + matte(uv + vec2(0.0, d.y)) + matte(uv - vec2(0.0, d.y))) * 0.25;
-        float far = (matte(uv + vec2(d.x * 3.0, 0.0)) + matte(uv - vec2(d.x * 3.0, 0.0)) + matte(uv + vec2(0.0, d.y * 3.0)) + matte(uv - vec2(0.0, d.y * 3.0))) * 0.25;
-
-        vec3 rgb = picture(uv);
-        float l = dot(rgb, vec3(0.299, 0.587, 0.114));
-        vec3 tint = l < 0.5 ? mix(cDeep, cMain, l * 2.0) : mix(cMain, cLight, l * 2.0 - 1.0);
-        vec3 col = mix(rgb, tint, 0.62);
-
-        float rim = clamp(abs(near - a) * 3.5, 0.0, 1.0);          // the outline glows
-        col += cGlow * rim * 0.9;
-        float halo = max(far - a, 0.0) * 0.45;                       // a soft glow just outside him
-
-        col *= 0.84 + 0.16 * sin(vUv.y * 280.0 - time * 6.0);        // scan lines
-        float bar = exp(-pow((vUv.y - fract(time * 0.28)) * 22.0, 2.0)); // a bright band that slides up
-        col += cLight * bar * 0.22 * a;
-
-        // appearing: printed from the bottom up, with a gold line at the edge
-        float edge = reveal - vUv.y;
-        float shown = smoothstep(0.0, 0.015, edge);
-        float line = exp(-pow(edge * 45.0, 2.0)) * (1.0 - smoothstep(1.0, 1.08, reveal));
-        col = mix(col, cGold, line * 0.9);
-
-        float flicker = 0.93 + 0.07 * sin(time * 37.0) * sin(time * 5.3);
-        float bottom = smoothstep(0.0, 0.2, vUv.y);                // he dissolves into the beam at the bottom
-        float alpha = (a * 0.9 + halo) * shown * bottom + line * 0.75 * max(a, 0.35) * step(0.0, edge + 0.04);
-        gl_FragColor = vec4(col + cGlow * halo, clamp(alpha, 0.0, 1.0) * fade * flicker);
+        vec2 uv = clamp(vUv, vec2(0.002), vec2(0.998));
+        vec3 rgb = texture2D(map, vec2(uv.x * 0.5, uv.y)).rgb;
+        float a = texture2D(map, vec2(0.5 + uv.x * 0.5, uv.y)).r;
+        a = smoothstep(0.03, 0.97, a);
+        gl_FragColor = vec4(rgb, a * opacity);
       }`,
   });
 }
 
-function holoBeamMaterial() {
-  return new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-    uniforms: { time: { value: 0 }, fade: { value: 0 }, cMain: { value: hexVec(YS.astro) }, cGlow: { value: hexVec(YS.marsh) } },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: `
-      uniform float time, fade; uniform vec3 cMain, cGlow; varying vec2 vUv;
-      void main() {
-        float rays = 0.55 + 0.45 * sin(vUv.x * 6.2832 * 9.0 + time * 1.4) * sin(vUv.x * 6.2832 * 4.0 - time * 0.9);
-        float rise = 0.75 + 0.25 * sin(vUv.y * 30.0 - time * 7.0);
-        float along = (1.0 - vUv.y * 0.55) * smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.85, vUv.y);
-        vec3 col = mix(cMain, cGlow, vUv.y);
-        gl_FragColor = vec4(col * 0.5 * rays * rise * along * fade, 1.0);
-      }`,
-  });
-}
-
-function ringTexture(color, glow) {
+function shadowTexture() {
   const c = document.createElement('canvas');
-  c.width = c.height = 256;
+  c.width = c.height = 128;
   const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(128, 128, 20, 128, 128, 128);
-  g.addColorStop(0, 'rgba(0,0,0,0)');
-  g.addColorStop(0.62, glow);
-  g.addColorStop(0.78, color);
-  g.addColorStop(0.86, glow);
-  g.addColorStop(1, 'rgba(0,0,0,0)');
+  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+  g.addColorStop(0, 'rgba(25,12,50,0.45)');
+  g.addColorStop(1, 'rgba(25,12,50,0)');
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 256, 256);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 5;
-  ctx.setLineDash([18, 12]);
-  ctx.beginPath(); ctx.arc(128, 128, 76, 0, Math.PI * 2); ctx.stroke();
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
-function flatDisc(texture, size) {
-  const m = new THREE.Mesh(
-    new THREE.PlaneGeometry(size, size),
-    new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false }),
-  );
-  m.rotation.x = -Math.PI / 2;
-  return m;
+  ctx.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
 }
 
 // "+100 points" in the identity: a gold circle with an orange drop and a marshmallow quarter.
@@ -2179,128 +2108,116 @@ function pointsTexture(newly, points) {
   return t;
 }
 
-function showHologram(item, video, newly) {
-  if (holo) removeHologram();
+function showCharacter3D(item, video, newly) {
+  if (char3d) removeCharacter3D();
   if (!xrScene || !xrCamera || !video) return false;
   const { point, how } = objectPoint();
   const cam = xrCamera.position;
 
-  // where he floats: in the direction of the object, between 1.4 and 2.4 m away, face at about eye height
+  // straight towards the object, at its distance (but at least 1.1 m away), then a step to the side of it
   const flat = _hv.set(point.x - cam.x, 0, point.z - cam.z);
-  let dist = flat.length();
-  if (dist < 0.05) { xrCamera.getWorldDirection(flat); flat.y = 0; dist = 0; }
+  const dist = flat.length();
+  if (dist < 0.05) { xrCamera.getWorldDirection(flat); flat.y = 0; }
   flat.normalize();
-  const d = Math.min(HOLO_MAX_M, Math.max(HOLO_MIN_M, dist));
-  const baseY = Math.min(cam.y - 0.35, Math.max(cam.y - 0.75, point.y + 0.12)); // above the object, but never far from eye height
-  const centre = new THREE.Vector3(cam.x + flat.x * d, baseY + HOLO_H / 2, cam.z + flat.z * d);
+  const right = new THREE.Vector3(-flat.z, 0, flat.x); // the phone's right, along the floor
+  const width = CHAR_H * (412 / 342);
+  // A phone held upright sees little to the sides: far enough that he fits next to the object on the screen.
+  const side = width * 0.3 + CHAR_GAP_M;
+  const halfView = 1 / Math.max(0.2, xrCamera.projectionMatrix.elements[0]); // tan of half the sideways view
+  const d = Math.min(CHAR_MAX_M, Math.max(CHAR_MIN_M, dist, (side + width * 0.5) / (halfView * 0.97)));
+  const bottom = Math.max(point.y, cam.y - 0.95);      // on the object's surface (raised a bit if it is on the floor)
+  const centre = new THREE.Vector3(cam.x + flat.x * d, bottom + CHAR_H / 2, cam.z + flat.z * d)
+    .addScaledVector(right, side);
 
   const texture = new THREE.VideoTexture(video);
+  texture.colorSpace = THREE.SRGBColorSpace;
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.generateMipmaps = false;
 
   const group = new THREE.Group();
   group.position.copy(centre);
-  const width = HOLO_H * (412 / 342);
-  const bust = new THREE.Mesh(new THREE.PlaneGeometry(width, HOLO_H), holoBustMaterial(texture));
+  const bust = new THREE.Mesh(new THREE.PlaneGeometry(width, CHAR_H), characterMaterial(texture));
   bust.renderOrder = 6;
   group.add(bust);
-  // the glowing pad he floats on
-  const pad = flatDisc(ringTexture('rgba(173,138,255,0.95)', 'rgba(117,82,204,0.35)'), 0.62);
-  pad.position.y = -HOLO_H / 2 - 0.01;
-  pad.renderOrder = 4;
-  group.add(pad);
   xrScene.add(group);
 
-  // the beam from the object up to the pad, and a small gold ring on the object
-  const base = new THREE.Vector3(centre.x, baseY - 0.01, centre.z);
-  const beamDir = _hv2.copy(base).sub(point);
-  const beamLen = Math.max(0.05, beamDir.length());
-  const beamGeo = new THREE.CylinderGeometry(0.27, 0.035, 1, 48, 1, true);
-  beamGeo.translate(0, 0.5, 0);
-  const beam = new THREE.Mesh(beamGeo, holoBeamMaterial());
-  beam.position.copy(point);
-  beam.quaternion.setFromUnitVectors(AXIS_Y, beamDir.normalize());
-  beam.scale.set(1, beamLen, 1);
-  beam.renderOrder = 3;
-  const spot = flatDisc(ringTexture('rgba(255,200,61,0.95)', 'rgba(255,145,77,0.35)'), 0.16);
-  spot.position.copy(point);
-  spot.renderOrder = 4;
-  xrScene.add(beam, spot);
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(width * 0.85, width * 0.4),
+    new THREE.MeshBasicMaterial({ map: shadowTexture(), transparent: true, depthWrite: false, opacity: 0, toneMapped: false }),
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.set(centre.x, bottom + 0.003, centre.z);
+  shadow.renderOrder = 5;
+  xrScene.add(shadow);
 
   const points = new THREE.Sprite(new THREE.SpriteMaterial({ map: pointsTexture(newly, item.points), transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
   points.renderOrder = 8;
   points.visible = false;
   xrScene.add(points);
 
-  holo = { item, video, texture, group, bust, pad, beam, spot, points, point, how, centre, baseY,
+  char3d = { item, video, texture, group, bust, shadow, points, point, how, centre,
     start: performance.now(), closing: 0, onScreen: false };
   return true;
 }
 
-function updateHologram() {
-  if (!holo) return;
+function updateCharacter3D() {
+  if (!char3d) return;
   const now = performance.now();
-  const t = now - holo.start;
+  const t = now - char3d.start;
   const secs = t / 1000;
-  let fade = 1;
-  if (holo.closing) {
-    fade = 1 - Math.min(1, (now - holo.closing) / HOLO_OUT_MS);
-    if (fade <= 0) { removeHologram(); return; }
+  let fade = Math.min(1, t / CHAR_IN_MS);
+  if (char3d.closing) {
+    fade = 1 - Math.min(1, (now - char3d.closing) / CHAR_OUT_MS);
+    if (fade <= 0) { removeCharacter3D(); return; }
   }
-  const appear = Math.min(1, t / HOLO_IN_MS);
-  const u = holo.bust.material.uniforms;
-  u.time.value = secs;
-  u.reveal.value = holo.closing ? fade * 1.1 : appear * 1.1;
-  u.fade.value = holo.closing ? Math.min(1, fade * 1.5) : 1;
-  holo.beam.material.uniforms.time.value = secs;
-  holo.beam.material.uniforms.fade.value = Math.min(1, t / 500) * fade;
-  holo.pad.material.opacity = Math.min(1, t / 400) * fade;
-  holo.spot.material.opacity = (0.7 + 0.3 * Math.sin(secs * 4)) * fade;
-  holo.pad.rotation.z = secs * 0.6;
-  holo.spot.rotation.z = -secs * 1.2;
-  holo.spot.scale.setScalar(1 + 0.12 * Math.sin(secs * 4));
+  const rise = (1 - easeOutCubic(Math.min(1, t / CHAR_IN_MS))) * 0.06; // he rises a little as he fades in
+  char3d.bust.material.uniforms.opacity.value = fade;
+  char3d.shadow.material.opacity = fade;
 
-  // he floats gently and turns to face you
+  // he turns to face you
   const cam = xrCamera.position;
-  holo.group.position.y = holo.centre.y + Math.sin(secs * 1.3) * 0.012;
-  holo.group.rotation.y = Math.atan2(cam.x - holo.group.position.x, cam.z - holo.group.position.z);
+  const g = char3d.group;
+  g.position.y = char3d.centre.y - rise;
+  g.rotation.y = Math.atan2(cam.x - g.position.x, cam.z - g.position.z);
 
   // "+100" pops up above his head, bobs, then floats up and fades
-  const pt = t - HOLO_POINTS_AT_MS;
-  const p = holo.points;
-  if (pt > 0 && pt < HOLO_POINTS_FOR_MS + 900) {
+  const pt = t - CHAR_POINTS_AT_MS;
+  const p = char3d.points;
+  if (pt > 0 && pt < CHAR_POINTS_FOR_MS + 900) {
     p.visible = true;
     const popIn = easeOutBack(Math.min(1, pt / 650));
-    const leave = Math.max(0, (pt - HOLO_POINTS_FOR_MS) / 900);
+    const leave = Math.max(0, (pt - CHAR_POINTS_FOR_MS) / 900);
     p.scale.setScalar(0.27 * popIn);
-    p.position.set(holo.group.position.x, holo.group.position.y + HOLO_H / 2 + 0.2 + Math.sin(secs * 2) * 0.015 + leave * 0.25, holo.group.position.z);
+    p.position.set(g.position.x, g.position.y + CHAR_H / 2 + 0.2 + Math.sin(secs * 2) * 0.015 + leave * 0.25, g.position.z);
     p.material.opacity = (1 - leave) * fade;
   } else {
     p.visible = false;
   }
 
   // Is he on the screen? If not, tell the user which way to turn.
-  _hv.copy(holo.group.position).applyMatrix4(xrCamera.matrixWorldInverse);
+  _hv.copy(g.position).applyMatrix4(xrCamera.matrixWorldInverse);
   const behind = _hv.z > 0;
-  _hv2.copy(holo.group.position).project(xrCamera);
+  _hv2.copy(g.position).project(xrCamera);
   const onScreen = !behind && Math.abs(_hv2.x) < 1.05 && Math.abs(_hv2.y) < 1.1;
-  holo.onScreen = onScreen;
+  char3d.onScreen = onScreen;
   const look = $('#reward-look');
-  const name = (holo.item.character && holo.item.character.name || 'him').split(' ').pop();
-  const text = onScreen || holo.closing ? '' : behind ? `Turn around to see ${name}` : _hv.x < 0 ? `←  ${name} is to your left` : `${name} is to your right  →`;
+  const name = (char3d.item.character && char3d.item.character.name || 'him').split(' ').pop();
+  const text = onScreen || char3d.closing ? '' : behind ? `Turn around to see ${name}` : _hv.x < 0 ? `←  ${name} is to your left` : `${name} is to your right  →`;
   if (look.textContent !== text) { look.textContent = text; look.hidden = !text; }
 }
 
-function closeHologram() {
-  if (holo && !holo.closing) holo.closing = performance.now();
+const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+
+function closeCharacter3D() {
+  if (char3d && !char3d.closing) char3d.closing = performance.now();
   const look = $('#reward-look');
   look.hidden = true; look.textContent = '';
 }
 
-function removeHologram() {
-  if (!holo) return;
-  for (const o of [holo.group, holo.beam, holo.spot, holo.points]) {
+function removeCharacter3D() {
+  if (!char3d) return;
+  for (const o of [char3d.group, char3d.shadow, char3d.points]) {
     if (o.parent) o.parent.remove(o);
     // Geometry and pictures are freed; the materials are kept, so the GPU programs they share stay alive
     // (freeing a program that the camera renderer restores afterwards upsets WebGL).
@@ -2309,12 +2226,366 @@ function removeHologram() {
       if (m.material && m.material.map) m.material.map.dispose();
     });
   }
-  holo.texture.dispose();
-  holo = null;
+  char3d.texture.dispose();
+  char3d = null;
+}
+
+// ---------------------------------------------------------------- the megaphone
+// Point the phone at a guest. When the camera sees their hand, the megaphone from the Youth Speak logo appears
+// in it (white, with a purple outline, like a sticker) and follows the hand, pointing away from their face.
+// When the guest opens their mouth and talks, the phone's microphone picks up their voice and plays it loud
+// through the phone's speaker with a megaphone sound, while the logo's sound arcs and mosaic tiles burst out of
+// the megaphone. The hand and the mouth are found by the person finder (person-worker.js).
+// Nothing is recorded or sent anywhere: the voice goes straight from the microphone to the speaker.
+// The pictures logo/megaphone.png and logo/megaphone-waves.png are cut out of logo/logo.png.
+
+const MEGA_HAND_SCORE = 0.3;     // how sure the hand finder must be that it sees a hand (0..1) ...
+const MEGA_RAISED_SCORE = 0.05;  // ... or this much when the hand is raised (wrist above the elbow): that is the
+                                 // gesture for taking the megaphone, and a hand seen from the side scores low
+const MEGA_LOST_MS = 800;        // the megaphone stays this long after the hand was last seen
+const MEGA_WIDTH_M = 0.36;       // real size of the megaphone (its picture's width, in metres)
+const MOUTH_OPEN = 0.035;        // mouth opening (above the person's own closed-mouth level) that counts as open
+const MOUTH_CLOSE = 0.022;       // ... and below this it counts as closed again
+const VOICE_MIN_DB = -52;        // the microphone must hear at least this much to let the voice through
+const MEGA_GAIN = 3.2;           // how loud the megaphone plays the voice (1 = as picked up)
+const MIC_IDLE_MS = 9000;        // the microphone is switched off this long after the megaphone disappears
+
+// Where things are in logo/megaphone.png (518 x 388 pixels): the hand holds it at GRIP; the sound comes out at BELL;
+// pointing from the mouthpiece to the bell, the picture's megaphone is turned up by BASE_ANGLE.
+const MEGA_PX = { w: 518, h: 388, grip: [214, 288], bell: [414, 180], mouthpiece: [50, 318] };
+const MEGA_BASE_ANGLE = Math.atan2(MEGA_PX.mouthpiece[1] - MEGA_PX.bell[1], MEGA_PX.bell[0] - MEGA_PX.mouthpiece[0]);
+// ... and in logo/megaphone-waves.png (228 x 318): the inner edge of the small arc.
+const WAVES_PX = { w: 228, h: 318, inner: [40, 168] };
+
+const mega = {
+  sprite: null, tex: null, texFlip: null, shown: 0, visible: false, lastHand: 0, side: '', handScore: 0,
+  pos: new THREE.Vector3(), target: new THREE.Vector3(), angle: 0, targetAngle: 0, flip: false,
+  open: 0, baseline: 0.03, mouthOpen: false, lastFace: 0, speaking: false, level: -100,
+  waves: [], tiles: [], spawn: 0,
+};
+
+function loadMegaTexture(url, flip) {
+  const t = new THREE.TextureLoader().load(url);
+  t.colorSpace = THREE.SRGBColorSpace;
+  if (flip) { t.repeat.x = -1; t.offset.x = 1; } // mirrored, for a megaphone pointing left
+  return t;
+}
+
+function buildMegaphone(scene) {
+  mega.tex = loadMegaTexture('logo/megaphone.png', false);
+  mega.texFlip = loadMegaTexture('logo/megaphone.png', true);
+  mega.wavesTex = loadMegaTexture('logo/megaphone-waves.png', false);
+  mega.wavesTexFlip = loadMegaTexture('logo/megaphone-waves.png', true);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: mega.tex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+  s.center.set(MEGA_PX.grip[0] / MEGA_PX.w, 1 - MEGA_PX.grip[1] / MEGA_PX.h); // turns around the hand
+  s.renderOrder = 9;
+  s.visible = false;
+  scene.add(s);
+  mega.sprite = s;
+
+  // the logo's sound arcs, sent out of the bell while the guest talks
+  for (let i = 0; i < 5; i++) {
+    const w = new THREE.Sprite(new THREE.SpriteMaterial({ map: mega.wavesTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+    w.renderOrder = 10;
+    w.visible = false;
+    scene.add(w);
+    mega.waves.push({ sprite: w, t: 1, life: 1, from: new THREE.Vector3(), dir: new THREE.Vector3(), angle: 0, flip: false });
+  }
+  // and mosaic tiles in the identity colours
+  const tileKinds = [['drop', YS.gold], ['quarter', YS.orange], ['circle', YS.marsh], ['half', YS.gold], ['square', YS.astro], ['drop', YS.orange]];
+  for (const [kind, colour] of tileKinds) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    tile(c.getContext('2d'), kind, 4, 4, 56, colour, 0);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const t = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+    t.visible = false; t.renderOrder = 10;
+    scene.add(t);
+    mega.tiles.push({ sprite: t, t: 1, life: 1, vel: new THREE.Vector3(), spin: 0 });
+  }
+}
+
+// A point of the camera picture (0..1 of the square sent to the finder) -> a ray into the room.
+function frameRay(req, x, y) {
+  const nx = ((x * req.S - req.ox) / req.dw) * 2 - 1, ny = -(((y * req.S - req.oy) / req.dh) * 2 - 1);
+  const p = new THREE.Vector3(nx, ny, 0.5).applyMatrix4(req.projInv).applyMatrix4(req.world);
+  return p.sub(req.camPos).normalize();
+}
+
+// Called with every answer from the person finder.
+function handleMegaphone(req, msg) {
+  const now = performance.now();
+  const pts = msg.points;
+  const P = (k) => ({ y: pts[k * 3], x: pts[k * 3 + 1], s: pts[k * 3 + 2] });
+  const angle = (a, b) => frameRay(req, a.x, a.y).angleTo(frameRay(req, b.x, b.y));
+
+  // the mouth
+  const f = msg.face;
+  if (f && f.score > 0.5) {
+    mega.lastFace = now;
+    mega.open = f.open;
+    // everyone's closed mouth looks a little different (lips, beards): follow their lowest level
+    mega.baseline = Math.min(mega.baseline + 0.0015, Math.max(0, f.open));
+    const above = f.open - mega.baseline;
+    if (!mega.mouthOpen && above > MOUTH_OPEN) mega.mouthOpen = true;
+    else if (mega.mouthOpen && above < MOUTH_CLOSE) mega.mouthOpen = false;
+    mega.mouth = f.mouth;
+    mega.faceSize = f.size;
+  } else if (now - mega.lastFace > 600) {
+    mega.mouthOpen = false;
+  }
+
+  if (mega.forced !== undefined && mega.forced !== null) mega.mouthOpen = mega.forced;
+  const h = msg.hand;
+  if (!h) return;
+  const wr = P(h.side === 'left' ? 9 : 10), el = P(h.side === 'left' ? 7 : 8);
+  const gap = Math.hypot(h.points[0][0] - wr.x, h.points[0][1] - wr.y); // the hand must start at the body's wrist
+  const raised = el.s > 0.3 && wr.y < el.y;
+  const isHand = gap < 0.06 && (h.score >= MEGA_HAND_SCORE || (raised && (h.score >= MEGA_RAISED_SCORE || wr.s > 0.5)));
+  mega.lastCheck = { side: h.side, score: Number(h.score.toFixed(3)), gap: Number(gap.toFixed(3)), raised, isHand };
+  if (!isHand) return;
+  // keep holding the hand that already has the megaphone, unless it has not been seen for a while
+  if (mega.visible && h.side !== mega.side && now - mega.lastHand < 400) return;
+
+  // the grip: the middle of the palm
+  const palm = [0, 5, 9, 13, 17].reduce((a, i) => ({ x: a.x + h.points[i][0] / 5, y: a.y + h.points[i][1] / 5 }), { x: 0, y: 0 });
+  // how far away the guest is: from the shoulders, the face or the hand itself (in that order)
+  const ls = P(5), rs = P(6);
+  let dist;
+  if (ls.s > 0.3 && rs.s > 0.3) dist = SHOULDER_WIDTH_M / Math.max(angle(ls, rs), 0.01);
+  else if (f && f.score > 0.5) dist = 0.19 / Math.max(angle(f.mouth, { x: f.mouth.x, y: f.mouth.y + f.size }), 0.01); // forehead to chin is about 19 cm
+  if (!dist) {
+    const a = { x: h.points[0][0], y: h.points[0][1] }, b = { x: h.points[9][0], y: h.points[9][1] };
+    dist = 0.095 / Math.max(angle(a, b), 0.01); // wrist to the middle knuckle is about 9.5 cm
+  }
+  dist = Math.min(6, Math.max(0.35, dist - 0.12)); // the hand is usually a little in front of the body
+  mega.target.copy(req.camPos).addScaledVector(frameRay(req, palm.x, palm.y), dist);
+
+  // which way it points on the screen: away from the mouth (or the nose); straight out to the side when the
+  // hand is right at the mouth. Screen angles here: 0 = to the right, positive = upwards.
+  const nose = P(0);
+  const mouth = mega.mouth && now - mega.lastFace < 800 ? mega.mouth : (nose.s > 0.3 ? { x: nose.x, y: nose.y + 0.02 } : null);
+  let dx, dy;
+  if (mouth) {
+    dx = palm.x - mouth.x; dy = mouth.y - palm.y;
+    const faceSize = mega.faceSize || (ls.s > 0.3 && rs.s > 0.3 ? Math.hypot(ls.x - rs.x, ls.y - rs.y) * 0.6 : 0.08);
+    if (Math.hypot(dx, dy) < faceSize * 0.6) { dx = Math.sign(dx || 1); dy = 0.3; } // at the mouth: out to the side
+  } else {
+    // no face in view: the way the forearm goes
+    dx = h.points[9][0] - h.points[0][0]; dy = h.points[0][1] - h.points[9][1];
+  }
+  mega.targetAngle = Math.atan2(dy, dx);
+
+  if (!mega.visible || now - mega.lastHand > MEGA_LOST_MS) {
+    mega.pos.copy(mega.target);
+    mega.angle = mega.targetAngle;
+  }
+  mega.palmScreen = { x: Math.round(((palm.x * req.S - req.ox) / req.dw) * window.innerWidth), y: Math.round(((palm.y * req.S - req.oy) / req.dh) * window.innerHeight) };
+  mega.side = h.side;
+  mega.handScore = h.score;
+  mega.lastHand = now;
+  mega.dist = dist;
+  if (!mega.visible) {
+    mega.visible = true;
+    startMic();
+    updateChrome();
+  }
+}
+
+// Puts a sprite's picture the right way round for a screen angle: mirrored when it points to the left,
+// so the megaphone is never upside down. Returns the sprite's turn.
+function aimSprite(sprite, angle, base, tex, texFlip, centerX) {
+  const left = Math.cos(angle) < 0;
+  const map = left ? texFlip : tex;
+  if (sprite.material.map !== map) { sprite.material.map = map; sprite.material.needsUpdate = true; }
+  sprite.center.x = left ? 1 - centerX : centerX;
+  sprite.material.rotation = left ? angle - (Math.PI - base) : angle - base;
+  return left;
+}
+
+const _camRight = new THREE.Vector3(), _camUp = new THREE.Vector3(), _dir = new THREE.Vector3();
+const shortAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+
+function updateMegaphone(dt) {
+  if (!mega.sprite) return;
+  const now = performance.now();
+  const paused = rewardOpen || currentSheet || scanning || nav.active;
+  if (mega.visible && (paused || now - mega.lastHand > MEGA_LOST_MS)) {
+    mega.visible = false;
+    mega.mouthOpen = false;
+    updateChrome();
+  }
+  mega.shown = Math.min(1, Math.max(0, mega.shown + (mega.visible ? dt / 220 : -dt / 260)));
+  const s = mega.sprite;
+  s.visible = mega.shown > 0;
+  const k = 1 - Math.exp(-dt / 90); // glide to the newest hand position
+  mega.pos.lerp(mega.target, k);
+  mega.angle += shortAngle(mega.targetAngle - mega.angle) * k;
+  // the screen's right and up, in the room: the megaphone and its waves move along the screen
+  _camRight.setFromMatrixColumn(xrCamera.matrixWorld, 0).normalize();
+  _camUp.setFromMatrixColumn(xrCamera.matrixWorld, 1).normalize();
+  _dir.copy(_camRight).multiplyScalar(Math.cos(mega.angle)).addScaledVector(_camUp, Math.sin(mega.angle));
+  if (s.visible) {
+    s.position.copy(mega.pos);
+    mega.flip = aimSprite(s, mega.angle, MEGA_BASE_ANGLE, mega.tex, mega.texFlip, MEGA_PX.grip[0] / MEGA_PX.w);
+    // it pops in, and bobs a little to the voice while the guest talks
+    const pop = mega.visible ? easeOutBack(mega.shown) : mega.shown;
+    const beat = mega.speaking ? 1 + 0.06 * Math.max(0, Math.min(1, (mega.level + 60) / 40)) : 1;
+    s.scale.set(MEGA_WIDTH_M * pop * beat, MEGA_WIDTH_M * (MEGA_PX.h / MEGA_PX.w) * pop * beat, 1);
+  }
+
+  // speaking = megaphone in the hand, mouth open and a voice heard by the microphone
+  const level = micLevel();
+  mega.level = level;
+  if (level > VOICE_MIN_DB) mega.voiceUntil = now + 350; // short pauses between words don't count as silence
+  const speaking = mega.visible && mega.mouthOpen && (mic.state !== 'on' || now < (mega.voiceUntil || 0));
+  if (speaking !== mega.speaking) { mega.speaking = speaking; updateChrome(); }
+  setMegaphoneVoice(speaking && mic.state === 'on');
+  if (mic.state === 'on' && !mega.visible && now - mega.lastHand > MIC_IDLE_MS) stopMic();
+
+  // sound arcs and tiles out of the bell
+  const scale = MEGA_WIDTH_M / MEGA_PX.w; // metres per picture pixel
+  const bx = (MEGA_PX.bell[0] - MEGA_PX.grip[0]) * scale, by = (MEGA_PX.grip[1] - MEGA_PX.bell[1]) * scale;
+  const reach = Math.hypot(bx, by);
+  const bell = _hv.copy(mega.pos).addScaledVector(_dir, reach);
+  mega.bell = bell.clone();
+  const loud = speaking ? Math.min(1, Math.max(0.35, (level + 60) / 40)) : 0;
+  mega.spawn += speaking ? dt * (0.003 + loud * 0.004) : 0;
+  while (mega.spawn >= 1) {
+    mega.spawn -= 1;
+    const w = mega.waves.find((x) => x.t >= 1);
+    if (w) { w.t = 0; w.life = 750 + Math.random() * 250; w.from.copy(bell); w.dir.copy(_dir); w.angle = mega.angle; w.size = 0.8 + loud * 0.4; }
+    if (Math.random() < 0.7) {
+      const t = mega.tiles.find((x) => x.t >= 1);
+      if (t) {
+        t.t = 0; t.life = 900 + Math.random() * 500;
+        t.sprite.position.copy(bell);
+        t.vel.copy(_dir).multiplyScalar(0.5 + Math.random() * 0.45)
+          .addScaledVector(_camUp, (Math.random() - 0.35) * 0.5).addScaledVector(_camRight, (Math.random() - 0.5) * 0.3);
+        t.size = 0.035 + Math.random() * 0.03;
+        t.spin = (Math.random() - 0.5) * 6;
+      }
+    }
+  }
+  for (const w of mega.waves) {
+    if (w.t >= 1) { w.sprite.visible = false; continue; }
+    w.t = Math.min(1, w.t + dt / w.life);
+    const e = easeOutCubic(w.t);
+    w.sprite.visible = true;
+    w.sprite.position.copy(w.from).addScaledVector(w.dir, 0.01 + e * 0.13); // they stay close to the bell, growing like in the logo
+    aimSprite(w.sprite, w.angle, MEGA_BASE_ANGLE, mega.wavesTex, mega.wavesTexFlip, WAVES_PX.inner[0] / WAVES_PX.w);
+    w.sprite.center.y = 1 - WAVES_PX.inner[1] / WAVES_PX.h;
+    const size = WAVES_PX.w * scale * w.size * (0.7 + e * 0.8);
+    w.sprite.scale.set(size, size * (WAVES_PX.h / WAVES_PX.w), 1);
+    w.sprite.material.opacity = Math.min(1, w.t / 0.1) * (1 - Math.max(0, (w.t - 0.5) / 0.5));
+  }
+  for (const t of mega.tiles) {
+    if (t.t >= 1) { t.sprite.visible = false; continue; }
+    t.t = Math.min(1, t.t + dt / t.life);
+    t.sprite.visible = true;
+    t.sprite.position.addScaledVector(t.vel, dt / 1000);
+    t.vel.multiplyScalar(Math.pow(0.35, dt / 1000));
+    t.sprite.material.rotation += t.spin * dt / 1000;
+    t.sprite.scale.setScalar(t.size * (t.t < 0.15 ? t.t / 0.15 : 1));
+    t.sprite.material.opacity = 1 - Math.max(0, (t.t - 0.6) / 0.4);
+  }
+}
+
+// ---------------------------------------------------------------- the megaphone's sound
+// microphone -> megaphone sound (only the voice band, a little grit, squeezed loud) -> volume gate -> speaker.
+// The gate only opens while the guest's mouth is open and a voice is heard, so the room noise and the person
+// holding the phone stay quiet. If the phone starts to howl (its speaker heard by its own microphone), the
+// volume drops for a moment by itself.
+
+let audioCtx = null;
+const mic = { state: 'off', stream: null, source: null, analyser: null, outAnalyser: null, gate: null, master: null, buf: null, fbuf: null, howl: 0, duckUntil: 0 };
+
+// iPhone only allows sound that is started by a tap: prepare it on the Start tap.
+function unlockAudio() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = audioCtx || new AC();
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    const b = audioCtx.createBuffer(1, 1, 22050), s = audioCtx.createBufferSource(); // a silent blip unlocks it
+    s.buffer = b; s.connect(audioCtx.destination); s.start(0);
+  } catch (e) { console.warn('Audio:', e); }
+}
+
+function megaphoneCurve(amount) {
+  const n = 1024, curve = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 2 - 1;
+    curve[i] = ((1 + amount) * x) / (1 + amount * Math.abs(x));
+  }
+  return curve;
+}
+
+async function startMic() {
+  if (mic.state !== 'off' || !audioCtx || !navigator.mediaDevices) return;
+  mic.state = 'asking';
+  try {
+    // keep the sound on the loudspeaker while the microphone is on (newer iPhones)
+    if (navigator.audioSession) { try { navigator.audioSession.type = 'play-and-record'; } catch { /* older phones */ } }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false }, video: false });
+    if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
+    const a = audioCtx;
+    const source = a.createMediaStreamSource(stream);
+    const analyser = a.createAnalyser(); analyser.fftSize = 1024;
+    const hp = a.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 380;
+    const lp = a.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3600;
+    const peak = a.createBiquadFilter(); peak.type = 'peaking'; peak.frequency.value = 1700; peak.Q.value = 1.1; peak.gain.value = 9;
+    const shaper = a.createWaveShaper(); shaper.curve = megaphoneCurve(9); shaper.oversample = '2x';
+    const comp = a.createDynamicsCompressor(); comp.threshold.value = -30; comp.ratio.value = 10; comp.attack.value = 0.003; comp.release.value = 0.15;
+    const gate = a.createGain(); gate.gain.value = 0;
+    const master = a.createGain(); master.gain.value = MEGA_GAIN;
+    const outAnalyser = a.createAnalyser(); outAnalyser.fftSize = 2048;
+    source.connect(analyser);
+    source.connect(hp); hp.connect(lp); lp.connect(peak); peak.connect(shaper); shaper.connect(comp); comp.connect(gate);
+    gate.connect(master); master.connect(outAnalyser); outAnalyser.connect(a.destination);
+    Object.assign(mic, { state: 'on', stream, source, analyser, outAnalyser, gate, master,
+      buf: new Float32Array(analyser.fftSize), fbuf: new Float32Array(outAnalyser.frequencyBinCount) });
+  } catch (e) {
+    console.warn('Microphone:', e && e.name);
+    mic.state = 'denied';
+  }
+  updateChrome();
+}
+
+function stopMic() {
+  if (mic.state !== 'on') return;
+  for (const t of mic.stream.getTracks()) t.stop();
+  try { mic.source.disconnect(); mic.master.disconnect(); mic.outAnalyser.disconnect(); } catch { /* already gone */ }
+  Object.assign(mic, { state: 'off', stream: null, source: null, analyser: null, outAnalyser: null, gate: null, master: null });
+}
+
+// How loud the microphone hears it right now, in dB (-100 = silence).
+function micLevel() {
+  if (mic.state !== 'on') return -100;
+  mic.analyser.getFloatTimeDomainData(mic.buf);
+  let sum = 0;
+  for (let i = 0; i < mic.buf.length; i++) sum += mic.buf[i] * mic.buf[i];
+  return 10 * Math.log10(sum / mic.buf.length + 1e-10);
+}
+
+function setMegaphoneVoice(on) {
+  if (mic.state !== 'on') return;
+  const t = audioCtx.currentTime;
+  // howl check: one tone far louder than everything else, for a few frames in a row
+  mic.outAnalyser.getFloatFrequencyData(mic.fbuf);
+  let max = -200, sum = 0, n = 0;
+  for (let i = 8; i < mic.fbuf.length * 0.5; i++) { const v = mic.fbuf[i]; if (v > max) max = v; sum += v; n++; }
+  const howling = max > -45 && max - sum / n > 38;
+  mic.howl = howling ? mic.howl + 1 : Math.max(0, mic.howl - 1);
+  if (mic.howl > 6) { mic.duckUntil = performance.now() + 1500; mic.howl = 0; }
+  const duck = performance.now() < mic.duckUntil ? 0.3 : 1;
+  mic.gate.gain.setTargetAtTime(on ? 1 : 0, t, on ? 0.015 : 0.12);
+  mic.master.gain.setTargetAtTime(MEGA_GAIN * duck, t, 0.05);
 }
 
 // ---------------------------------------------------------------- found an object: the reward
-// The object's character (for the pen: Slavoljub Penkala) appears as a hologram in the room (see above)
+// The object's character (for the pen: Slavoljub Penkala) appears in the room next to the object (see above)
 // and speaks, with subtitles fixed at the bottom of the screen, and the points pop up above his head.
 // If the room view is not available, he appears at the bottom of the screen instead. The points are added straight away (once per object).
 // The animation is stored like the logo: the picture on the left half, a cut-out matte on the right half,
@@ -2387,7 +2658,7 @@ function showReward(item) {
 
   const v = characterVideo(item);
   const canvas = $('#reward-canvas');
-  const inRoom = Boolean(v) && showHologram(item, v, newly);
+  const inRoom = Boolean(v) && showCharacter3D(item, v, newly);
   reward.classList.toggle('ar', inRoom);
   canvas.hidden = !v || inRoom;
   rewardState = { item, video: v, raf: 0, lastTime: -1, inRoom };
@@ -2402,7 +2673,7 @@ function showReward(item) {
   try { v.currentTime = 0; } catch { /* not loaded yet: starts at 0 */ }
   v.muted = false;
   v.onended = () => { setRewardLine(''); showRewardActions(); };
-  v.onerror = () => { canvas.hidden = true; closeHologram(); setRewardLine([item.line, item.fact].filter(Boolean).join('  ')); showRewardActions(); };
+  v.onerror = () => { canvas.hidden = true; closeCharacter3D(); setRewardLine([item.line, item.fact].filter(Boolean).join('  ')); showRewardActions(); };
   v.play().catch(() => {
     // Sound not allowed without a tap: play silently and offer a sound button.
     v.muted = true;
@@ -2461,7 +2732,7 @@ function closeReward(refresh = true) {
   }
   rewardState = null;
   rewardOpen = false;
-  closeHologram();
+  closeCharacter3D();
   $('#reward').hidden = true;
   if (refresh) updateChrome();
 }
@@ -2643,7 +2914,7 @@ function stopNavigation() {
 function ensureQrWorker() {
   if (qrWorker) return;
   qrState = 'loading';
-  try { qrWorker = new Worker('qr-worker.js?v=16'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
+  try { qrWorker = new Worker('qr-worker.js?v=19'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
   qrWorker.onmessage = (e) => {
     const msg = e.data;
     qrBusy = false;
@@ -3097,6 +3368,11 @@ function updateChrome() {
       hint = modelState === 'loading' ? 'Loading the object detector... (a few seconds the first time)'
         : modelState === 'error' ? 'The object detector could not load. Tap "Stop scanning" and try again.'
         : 'Point the camera at the hidden object';
+    } else if (mega.visible) {
+      hint = mic.state === 'denied' ? 'Megaphone! Allow the microphone for this site to make it loud'
+        : mic.state === 'asking' ? 'Megaphone! Tap Allow so it can make their voice loud'
+        : mega.speaking ? 'Megaphone on air \u2022 their voice is loud'
+        : 'Megaphone in hand! Ask them to open their mouth and speak';
     } else if (!placed) {
       hint = trackingReady()
         ? 'Aim the dot where the wall meets the floor, then tap "Place here"'
@@ -3179,18 +3455,35 @@ window.__ysf = {
       t: rewardState && rewardState.video ? Number(rewardState.video.currentTime.toFixed(1)) : null, muted: rewardState && rewardState.video ? rewardState.video.muted : null };
   },
   showReward(id) { showReward(content.hunt.find((h) => h.id === id)); },
-  get hologram() {
-    if (!holo) return null;
+  get character() {
+    if (!char3d) return null;
     const r = (v) => v.toArray().map((n) => Number(n.toFixed(2)));
-    return { how: holo.how, object: r(holo.point), centre: r(holo.group.position), camera: r(xrCamera.position),
-      distance: Number(Math.hypot(holo.group.position.x - xrCamera.position.x, holo.group.position.z - xrCamera.position.z).toFixed(2)),
-      onScreen: holo.onScreen, closing: Boolean(holo.closing), pointsVisible: holo.points.visible, look: $('#reward-look').textContent };
+    return { how: char3d.how, object: r(char3d.point), centre: r(char3d.group.position), camera: r(xrCamera.position),
+      distance: Number(Math.hypot(char3d.group.position.x - xrCamera.position.x, char3d.group.position.z - xrCamera.position.z).toFixed(2)),
+      onScreen: char3d.onScreen, closing: Boolean(char3d.closing), pointsVisible: char3d.points.visible, look: $('#reward-look').textContent };
   },
-  lookAway(radians) { // test only: turns the hologram around the phone, as if the user turned the other way
-    if (!holo || !xrCamera) return;
-    const c = xrCamera.position, g = holo.group.position, cos = Math.cos(radians), sin = Math.sin(radians);
+  get megaphone() {
+    const r = (v) => v.toArray().map((n) => Number(n.toFixed(2)));
+    return { visible: mega.visible, shown: Number(mega.shown.toFixed(2)), side: mega.side, handScore: Number(mega.handScore.toFixed(2)),
+      pos: r(mega.pos), angle: Math.round(mega.angle * 180 / Math.PI), flip: mega.flip, dist: Number((mega.dist || 0).toFixed(2)), open: Number(mega.open.toFixed(3)), baseline: Number(mega.baseline.toFixed(3)),
+      mouthOpen: mega.mouthOpen, speaking: mega.speaking, mic: mic.state, level: Math.round(mega.level),
+      palm: mega.palmScreen, check: mega.lastCheck, screen: (() => { const v = mega.sprite.position.clone().project(xrCamera); return { x: Math.round((v.x + 1) / 2 * innerWidth), y: Math.round((1 - v.y) / 2 * innerHeight) }; })(),
+      bell: mega.bell ? (() => { const v = mega.bell.clone().project(xrCamera); return [Math.round((v.x + 1) / 2 * innerWidth), Math.round((1 - v.y) / 2 * innerHeight)]; })() : null,
+      wavePos: mega.waves.filter((w) => w.t < 1).map((w) => { const v = w.sprite.position.clone().project(xrCamera); return [Math.round((v.x + 1) / 2 * innerWidth), Math.round((1 - v.y) / 2 * innerHeight), Number(w.sprite.scale.x.toFixed(3))]; }),
+      waves: mega.waves.filter((w) => w.t < 1).length, tiles: mega.tiles.filter((t) => t.t < 1).length };
+  },
+  showMegaphoneAt(dist, degrees) { // test only: a megaphone in front of the phone, as if a hand held it there
+    const f = new THREE.Vector3(); xrCamera.getWorldDirection(f);
+    mega.target.copy(xrCamera.position).addScaledVector(f, dist); mega.pos.copy(mega.target);
+    mega.targetAngle = mega.angle = degrees * Math.PI / 180; mega.lastHand = performance.now() + 600000;
+    if (!mega.visible) { mega.visible = true; startMic(); updateChrome(); }
+  },
+  fakeMouth(open) { mega.forced = open; mega.mouthOpen = Boolean(open); }, // test only (null = back to the camera)
+  lookAway(radians) { // test only: turns the character around the phone, as if the user turned the other way
+    if (!char3d || !xrCamera) return;
+    const c = xrCamera.position, g = char3d.group.position, cos = Math.cos(radians), sin = Math.sin(radians);
     const x = g.x - c.x, z = g.z - c.z;
-    holo.centre.x = g.x = c.x + x * cos + z * sin; holo.centre.z = g.z = c.z - x * sin + z * cos;
+    char3d.centre.x = g.x = c.x + x * cos + z * sin; char3d.centre.z = g.z = c.z - x * sin + z * cos;
   },
   get state() {
     return { running, placed, tracking, ready: trackingReady(), inView, agendaOpen, logo: logo ? logo.phase : null, selectedSession,
