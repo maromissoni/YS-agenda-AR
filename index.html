@@ -4,20 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
   <title>Youth Speak AR</title>
-  <meta name="theme-color" content="#7551cc">
+  <meta name="theme-color" content="#7552cc">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Youth Speak AR">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=14">
+  <link rel="stylesheet" href="style.css?v=17">
   <!--
     This product includes the XR Engine software developed by Niantic Spatial, Inc.
     Copyright (c) 2026 Niantic Spatial, Inc. All rights reserved.
     Licensed under the XR Engine License Agreement: lib/xr/LICENSE (includes the disclaimer of warranties).
   -->
-  <script src="lib/xr/xr.js?v=14" async data-preload-chunks="slam"></script>
+  <script src="lib/xr/xr.js?v=17" async data-preload-chunks="slam"></script>
   <script type="importmap">
     { "imports": { "three": "./lib/three/three.module.js"} }
   </script>
@@ -32,10 +32,13 @@
     <div id="banner" class="banner" hidden></div>
 
     <section id="start" class="screen">
+      <svg class="mosaic top" viewBox="0 0 160 160" aria-hidden="true"><circle cx="40.0" cy="40.0" r="40.0" fill="#AD8AFF"/><path d="M80 80 V0 A80 80 0 0 1 160 80 Z" fill="#FFC83D" transform="rotate(90 120.0 40.0)"/><path d="M80 160 V120.0 A40.0 40.0 0 0 1 120.0 80 A40.0 40.0 0 0 1 160 120.0 A40.0 40.0 0 0 1 120.0 160 Z" fill="#7552CC" transform="rotate(180 120.0 120.0)"/></svg>
+      <svg class="mosaic" viewBox="0 0 320 320" aria-hidden="true"><circle cx="120.0" cy="40.0" r="33.2" fill="none" stroke="#FFC83D" stroke-width="13.600000000000001"/><path d="M160 80 V40.0 A40.0 40.0 0 0 1 200.0 0 A40.0 40.0 0 0 1 240 40.0 A40.0 40.0 0 0 1 200.0 80 Z" fill="#AD8AFF" transform="rotate(90 200.0 40.0)"/><path d="M240 80 A40.0 40.0 0 0 1 320 80 Z" fill="#FFC83D" transform="rotate(180 280.0 40.0)"/><path d="M0 160 V80 A80 80 0 0 1 80 160 Z" fill="#FF914D" transform="rotate(90 40.0 120.0)"/><circle cx="120.0" cy="120.0" r="40.0" fill="#7552CC"/><rect x="160" y="80" width="80" height="80" fill="#371A69"/><path d="M240 160 V120.0 A40.0 40.0 0 0 1 280.0 80 A40.0 40.0 0 0 1 320 120.0 A40.0 40.0 0 0 1 280.0 160 Z" fill="#FF914D"/><circle cx="40.0" cy="200.0" r="14.399999999999999" fill="#7552CC"/><path d="M80 200.0 A40.0 40.0 0 0 1 120.0 160 H160 V200.0 A40.0 40.0 0 0 1 120.0 240 H80 Z" fill="#AD8AFF"/><path d="M160 240 V160 A80 80 0 0 1 240 240 Z" fill="#FFC83D"/><circle cx="280.0" cy="200.0" r="40.0" fill="#AD8AFF"/><path d="M0 320 A40.0 40.0 0 0 1 80 320 Z" fill="#AD8AFF"/><path d="M80 320 V280.0 A40.0 40.0 0 0 1 120.0 240 A40.0 40.0 0 0 1 160 280.0 A40.0 40.0 0 0 1 120.0 320 Z" fill="#7552CC" transform="rotate(180 120.0 280.0)"/><circle cx="200.0" cy="280.0" r="40.0" fill="#FF914D"/><path d="M240 320 V240 A80 80 0 0 1 320 320 Z" fill="#371A69" transform="rotate(90 280.0 280.0)"/></svg>
       <div class="screen-card">
-        <img class="mark" src="logo/logo.png" alt="">
-        <h1>Youth Speak AR</h1>
-        <p>First point the camera at the floor and move the phone slowly for a few seconds. Then aim the dot where the wall meets the floor and tap <strong>Place here</strong>. Tap the logo to open the agenda.</p>
+        <img class="lockup" src="logo/lockup-dark.png" alt="Youth Speak, powered by AIESEC">
+        <h1>Every voice is <span>part of the picture.</span></h1>
+        <p>Your AR guide to the forum: the agenda on the wall, directions to every room and a scavenger hunt.</p>
+        <p>First point the camera at the floor and move the phone slowly. Then aim the dot where the wall meets the floor and tap <strong>Place here</strong>.</p>
         <button id="btn-start" class="btn primary">Start</button>
         <p id="start-status" class="status"></p>
         <p class="status">Version <span id="app-version">?</span></p>
@@ -50,14 +53,36 @@
       <button id="btn-photo" class="primary" hidden>Take photo</button>
       -->
       <button id="btn-stop-scan" hidden>Stop scanning</button>
+      <button id="btn-nav-map" hidden>Show map</button>
+      <button id="btn-nav-stop" hidden>Stop directions</button>
       <button id="btn-hunt">Scavenger hunt</button>
     </nav>
+
+
+    <div id="reward" class="reward" hidden>
+      <div class="reward-shade"></div>
+      <button id="reward-skip" class="reward-skip">Skip</button>
+      <button id="reward-sound" class="reward-sound" hidden>Tap for sound</button>
+      <div class="reward-top">
+        <div class="points-pop"><span id="points-plus" class="plus">+100</span><span id="points-label" class="lbl">points</span></div>
+        <p id="reward-kicker" class="kicker">You found</p>
+        <h2 id="reward-title">Penkala's pen</h2>
+        <p id="reward-total" class="total">Your points: 100</p>
+      </div>
+      <p id="reward-look" class="reward-look" hidden></p>
+      <canvas id="reward-canvas" class="reward-character" width="412" height="342"></canvas>
+      <div id="reward-subs" class="reward-subs empty"><span id="reward-who" class="who">Slavoljub Penkala</span><p id="reward-line"></p></div>
+      <div id="reward-actions" class="reward-actions" hidden>
+        <button id="reward-continue" class="btn gold">Continue the hunt</button>
+        <button id="reward-list" class="btn outline">Hunt list &amp; points</button>
+      </div>
+    </div>
 
     <div id="sheet" class="sheet" role="dialog" aria-modal="true" hidden>
       <div id="sheet-body" class="sheet-body"></div>
     </div>
   </div>
 
-  <script type="module" src="app.js?v=14"></script>
+  <script type="module" src="app.js?v=17"></script>
 </body>
 </html>

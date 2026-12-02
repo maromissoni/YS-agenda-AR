@@ -4,19 +4,23 @@ An AR agenda and scavenger hunt that runs in the phone's browser (Safari on iPho
 
 **The flow:** point at the floor for a few seconds, then aim the dot where the wall meets the floor and tap **Place here** → the Youth Speak logo animates in, pinned in that spot in the room, and keeps looping → tap the logo → the agenda opens → tap a session for its brief and directions. Walk around it, even behind it: it stays where you put it.
 
+**AR directions:** on a session's brief, tap **Directions to the room**, then scan the nearest Youth Speak sign (a QR code on the wall). A floating arrow stays in front of you, points the way and shows the distance ("Room 7 · 10 m") all the way to the door; then "You've arrived" with the session. Passing another sign? Scanning it corrects the position (optional). **Show map** opens the floor plan with the route as a backup. Rooms that are not on the floor plan (now Room 6 and Room 10) still get the simple map.
+
 **Line around a person:** as soon as the camera is on, point it at someone. A patterned Youth Speak line (purple with running white stripes) winds around them: a spiral round the head, out along each arm and back, down the body and in figure-eights between the legs. Where it goes behind the person it is hidden, so it looks like it wraps around them, and it follows them as they move. No button needed; it works before and after placing the agenda.
 
 **Portal (switched off for now):** rings that burst out of the logo and swirl around a person. The code is still in `app.js`, just not used. To bring it back: in `app.js`, remove the `//` in front of `buildPortal(scene);` and in front of the lines marked `PORTAL` (in `updateChrome()` and under "wire up"), and in `index.html` remove the `<!--` and `-->` around the Portal and Take photo buttons.
 
-**Scavenger hunt:** point the camera at the real pen. An image model trained on your pen videos recognises it, and Penkala's panel appears.
+**Scavenger hunt:** point the camera at the real pen. An image model trained on your pen videos recognises it, and Slavoljub Penkala appears **in the room as a hologram**: life-size (head and shoulders), floating above the spot where the pen was found, at about eye height and at least 1.4 m away so he fits on the screen. He is printed in from the bottom by a gold line, tinted in the Youth Speak purples with a glowing outline, scan lines and a flicker, with a beam of light rising from the pen to the glowing pad he floats on. He stays in that spot and turns to face you as you walk around him. **+100 points** pops up above his head (added straight away, only once per object). The subtitles stay fixed at the bottom of the screen; if he is off the screen, a note says which way to turn. At the end: **Keep scanning** or **Hunt list**. **Skip** stops him early.
 
-Everything is free: hosting (GitHub Pages), world tracking (8th Wall XR Engine, free licence), 3D (three.js, MIT), object recognition (TensorFlow.js, Apache 2.0) and the Lato font (Open Font License). All of it is included in this folder.
+**Look:** everything follows the YouthSpeak identity V02 "Mozaik": Astro purple #7552CC, Palinić purple #371A69 for text, Marshmallow #AD8AFF, Zlatna #FFC83D and Narančasta #FF914D as accents, Lavanda #F3EFFF as background, mosaic tiles, the "YOUTH SPEAK | powered by AIESEC" lockup. Headlines are in Unbounded ExtraBold (the font embedded in the guidelines PDF), labels in Raleway ExtraBold caps, text in Lato.
+
+Everything is free: hosting (GitHub Pages), world tracking (8th Wall XR Engine, free licence), 3D (three.js, MIT), object recognition (TensorFlow.js, Apache 2.0) and the Lato, Unbounded and Raleway fonts (Open Font License). All of it is included in this folder.
 
 ## Update the version that is already online
 
 1. If they are still there from older versions, delete `lib/mindar`, `markers`, `print`, `targets.mind` and `lib/three/addons` in your repository (… menu → Delete). They are no longer used.
 2. Click **Add file → Upload files**, select **everything inside this folder** (Cmd+A) and drag it in. Use Chrome so the folders upload too.
-3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v14**.
+3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v17**.
 
 The first visit downloads about 9 MB (the AR engine), so use Wi-Fi the first time.
 
@@ -38,6 +42,15 @@ The first visit downloads about 9 MB (the AR engine), so use Wi-Fi the first tim
 Near the middle of `app.js`, in the section *the portal*:
 - `RING_DESIGNS` lists the rings (front first): the pattern (`checker`, `flower`, `text`, `sunburst`, `logos`, `zigzag`, `stripes`, `dots`), the size of the hole, and two colours. `RING_PALETTE` holds the colours.
 - `PORTAL_FRONT_M` is how far the tunnel reaches out from the wall (metres); `PORTAL_CENTRE_M` is the height of its middle near you.
+
+## AR directions: signs and floor plan
+
+- **Print the signs:** `YouthSpeakAR_direction_signs_A5.pdf` (page 1 = where to hang them, pages 2–6 = signs A–E). Print at 100% / actual size: the QR code between the corner marks must measure exactly **10 × 10 cm** (check with a ruler). Matte paper, no glare.
+- **Hang them** flat on the wall, not tilted, with the centre of the QR code **1.4 m** above the floor, facing the way page 1 shows. The app uses the size and shape of the QR code to work out where you are standing, so size, height and facing matter.
+- Each QR code is a link like `…/YS-agenda-AR/?spot=C`. Scanned with the normal phone camera, it opens the app; inside the app it gives the arrow.
+- **The floor plan** is in `content.json` under `navigation`, in metres: `spots` (where each sign hangs, `nx`/`ny` = the way it faces), `nodes` (corridor points and room doors), `edges` (which points connect), `rooms` (room name → its door point). It was measured from the hand sketch (1 grid dot ≈ 1 m). **When you have real distances** (pace them: one step ≈ 0.75 m), update the numbers; the arrow becomes more accurate. To add a room: add its door point, connect it with an edge, and add it to `rooms` with the same name as in `sessions`.
+- If you move a sign or change `qrSizeCm` / `signHeightM`, print the signs again (ask to regenerate the PDF).
+- Limits: phone tracking drifts a little over long walks; scanning any sign on the way fixes it. Tracking is best in good light; the arrow needs the camera to see the floor and walls.
 
 ## The person finder (line around a person)
 
@@ -75,15 +88,19 @@ Edit `content.json` on GitHub: open the file, click the pencil icon, change the 
   `ahead` and `side` place the room on the directions map, in metres, with your back to the agenda:
   `ahead` = metres straight ahead, `side` = metres to the right (negative = to the left).
 - **hunt**: the name, points, character line, fact and video of each object, and `modelClass`, the class name in the pen detector.
+  `character` is who appears when it is found: `name`, `video`, and `subtitles`, a list of `{ "start": 0.75, "end": 2.95, "text": "…" }` (seconds into the video). Fix a word by editing its `text`; move a line by changing `start`/`end`. Objects without a `character` show their `line` and `fact` instead.
+- **agendaLabel**: the small caps line above the sessions. **slogan**: the back of the agenda card; `|` starts the second (gold) line. The Croatian original is noted next to it.
 - **huntModel**, **huntConfidence**: where the detector is, and how sure it must be (see above).
 
 ## Change the logo animation
 
 Phone browsers cannot play a video with a see-through background, so `logo/intro.mp4` (plays once) and `logo/loop.mp4` (repeats) each hold two black-and-white shapes side by side: the left half is where the purple goes, the right half is where the white megaphone goes. The app rebuilds the logo from them. `logo/logo.png` is the still fallback. Send new After Effects exports over to have them converted the same way.
 
-## Add the hunt videos
+## Add the hunt characters
 
-Export an `.mp4` (H.264, 16:9, under about 20 seconds and 10 MB), name it `hunt_pen.mp4` and upload it into the `videos` folder. The other objects use `hunt_tie.mp4`, `hunt_parachute.mp4` and `hunt_torpedo.mp4`.
+Like the logo, a character video holds two halves side by side (the hologram is drawn from them): the left half is the picture, the right half is a black-and-white cut-out (white = keep). That way he appears without a background on every phone. `videos/penkala.mp4` is made this way from the After Effects export (the black background was cut out automatically). For the next characters, send over the export (black or transparent background) and it gets converted the same way, then set `"video": "videos/<name>.mp4"` and its subtitles in `content.json`.
+
+Sound: iPhones only allow sound after a tap. The app prepares the video on the **Start** and **Find the objects** taps; if the phone still blocks it, the character plays silently with a **Tap for sound** button.
 
 ## Files
 
@@ -92,11 +109,12 @@ Export an `.mp4` (H.264, 16:9, under about 20 seconds and 10 MB), name it `hunt_
 | `index.html`, `style.css`, `app.js` | The app |
 | `content.json` | Agenda, hunt objects and settings – edit this |
 | `pen-model/` | The pen detector (trained on your videos) |
-| `logo/` | The logo animations and still |
-| `fonts/` | Lato |
-| `videos/` | Hunt character videos |
+| `logo/` | The logo animations, still and the identity lockups |
+| `fonts/` | Lato, Unbounded, Raleway (with their licences) |
+| `videos/` | Hunt character videos (picture + cut-out side by side) |
 | `lib/xr/` | 8th Wall XR Engine (world tracking) and its licence – do not edit |
 | `pen-worker.js` | Runs the pen detector in the background so it never slows down the AR view |
+| `qr-worker.js`, `lib/qr/` | Reads the QR codes on the direction signs (jsQR), in the background |
 | `person-model/`, `person-worker.js` | The person finder for the line around a person (MoveNet), also in the background |
 | `lib/three/`, `lib/tf/` | three.js and TensorFlow.js – do not edit |
 | `manifest.webmanifest`, `icons/` | Lets people add the app to their home screen |
@@ -107,4 +125,8 @@ This product includes the XR Engine software developed by Niantic Spatial, Inc. 
 
 The pen detector is built on MobileNetV2 from the ONNX Model Zoo (Apache License 2.0).
 
+The QR reader is jsQR (Apache License 2.0), included in `lib/qr` with its licence.
+
 The person finder is MoveNet SinglePose Lightning by Google (Apache License 2.0), converted for TensorFlow.js in @vladmandic/human-models (MIT).
+
+Fonts: Lato (Łukasz Dziedzic), Unbounded (NORD ID) and Raleway (Matt McInerney, Pablo Impallari, Rodrigo Fuenzalida), all SIL Open Font License 1.1 – licences in `fonts/`.

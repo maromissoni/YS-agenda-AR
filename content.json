@@ -18,8 +18,8 @@
       "room": "Room 7",
       "speaker": "Speaker name (placeholder)",
       "brief": "Placeholder brief: what the session is about, who it is for and what you take away.",
-      "ahead": 4,
-      "side": -6
+      "ahead": 25,
+      "side": -4
     },
     {
       "title": "Session 3",
@@ -36,8 +36,8 @@
       "room": "Room 1",
       "speaker": "Speaker name (placeholder)",
       "brief": "Placeholder brief: what the session is about, who it is for and what you take away.",
-      "ahead": 12,
-      "side": 3
+      "ahead": 6,
+      "side": -1
     }
   ],
   "hunt": [
@@ -48,7 +48,44 @@
       "points": 100,
       "line": "Good job finding my pen! I'm Slavoljub Penkala.",
       "fact": "In Zagreb in 1906 I patented the mechanical pencil, and a year later a fountain pen with solid ink.",
-      "video": "videos/hunt_pen.mp4"
+      "video": "videos/hunt_pen.mp4",
+      "character": {
+        "name": "Slavoljub Penkala",
+        "video": "videos/penkala.mp4",
+        "_help": "Side-by-side video: picture on the left, cut-out matte on the right (see README). Subtitle times are in seconds.",
+        "subtitles": [
+          {
+            "start": 0.75,
+            "end": 2.95,
+            "text": "Congrats on finding the pen."
+          },
+          {
+            "start": 3.25,
+            "end": 6.35,
+            "text": "Now, continue finding all of the objects."
+          },
+          {
+            "start": 6.65,
+            "end": 9.25,
+            "text": "The pen started as a mechanical pencil."
+          },
+          {
+            "start": 9.6,
+            "end": 12.65,
+            "text": "Patented in Zagreb in January 1906,"
+          },
+          {
+            "start": 12.8,
+            "end": 15.95,
+            "text": "it was the first mechanical pencil of its kind,"
+          },
+          {
+            "start": 16.1,
+            "end": 19.5,
+            "text": "and was soon patented across dozens of countries."
+          }
+        ]
+      }
     },
     {
       "id": "tie",
@@ -95,5 +132,113 @@
       "name": "Sample player D",
       "points": 100
     }
-  ]
+  ],
+  "navigation": {
+    "_help": "Floor plan for the AR directions, in metres. x = to the right on the sketch, y = down on the sketch. Origin = sign A at reception. Measured from the hand sketch (1 grid dot = about 1 m): replace with paced distances when you have them.",
+    "qrSizeCm": 10,
+    "signHeightM": 1.4,
+    "corridorWidthM": 1.6,
+    "startSpot": "A",
+    "spots": {
+      "A": {
+        "label": "Reception",
+        "x": 0.0,
+        "y": 0.0,
+        "nx": 1,
+        "ny": 0
+      },
+      "B": {
+        "label": "Room 1",
+        "x": 7.14,
+        "y": 0.65,
+        "nx": 0,
+        "ny": -1
+      },
+      "C": {
+        "label": "Corner",
+        "x": 20.32,
+        "y": 0.16,
+        "nx": -1,
+        "ny": 0
+      },
+      "D": {
+        "label": "Upper corridor",
+        "x": 20.0,
+        "y": -4.43,
+        "nx": 0,
+        "ny": 1
+      },
+      "E": {
+        "label": "Room 7",
+        "x": 25.19,
+        "y": -4.43,
+        "nx": 0,
+        "ny": 1
+      }
+    },
+    "nodes": {
+      "reception": {
+        "x": 0.11,
+        "y": 0.0
+      },
+      "room1Front": {
+        "x": 6.11,
+        "y": 0.0
+      },
+      "room1Door": {
+        "x": 6.11,
+        "y": -0.86
+      },
+      "corner": {
+        "x": 19.86,
+        "y": 0.0
+      },
+      "upperCorner": {
+        "x": 19.86,
+        "y": -4.03
+      },
+      "room7Front": {
+        "x": 25.19,
+        "y": -4.03
+      },
+      "room7Door": {
+        "x": 25.19,
+        "y": -3.46
+      }
+    },
+    "edges": [
+      [
+        "reception",
+        "room1Front"
+      ],
+      [
+        "room1Front",
+        "room1Door"
+      ],
+      [
+        "room1Front",
+        "corner"
+      ],
+      [
+        "corner",
+        "upperCorner"
+      ],
+      [
+        "upperCorner",
+        "room7Front"
+      ],
+      [
+        "room7Front",
+        "room7Door"
+      ]
+    ],
+    "rooms": {
+      "Room 1": "room1Door",
+      "Room 7": "room7Door",
+      "Reception": "reception"
+    }
+  },
+  "agendaLabel": "YouthSpeak Forum 2027",
+  "slogan": "Every voice is|part of the picture.",
+  "_slogan_help": "Back of the AR agenda: first line | second line (the second line is gold). The Croatian original: Svaki glas je|dio slike."
 }

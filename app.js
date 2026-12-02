@@ -1,6 +1,7 @@
 // Youth Speak AR - web app.
 // Flow: Start -> point at the floor, then aim where the wall meets the floor and tap "Place here" -> the logo animates in, pinned in the room, and loops
 //       -> tap the logo -> the agenda opens -> tap a session -> brief -> directions.
+//       Directions: tap "Directions to the room" -> scan a Youth Speak QR sign -> a floating arrow leads to the door.
 //       Line around a person: as soon as the camera sees someone, a patterned line winds around them
 //       (person-worker.js, MoveNet). The portal (rings around a person) is in the code but switched off.
 //       Scavenger hunt: point the camera at the real pen -> a trained image model recognises it -> claim points.
@@ -14,7 +15,7 @@ import * as THREE from 'three';
 
 window.THREE = THREE; // the XR engine's three.js module looks for THREE here
 
-const APP_VERSION = 'v14';
+const APP_VERSION = 'v17';
 
 // Size: when placed, the agenda card fills this share of the screen width (0.5 = half).
 // Larger = bigger agenda. With the brief open, card + brief together fill about twice this.
@@ -133,6 +134,7 @@ async function start() {
   }
   logo = logo || createLogo();
   logo.prime();
+  unlockCharacterVideos();
 
   button.disabled = true;
   setStatus('Starting the camera...');
@@ -170,6 +172,7 @@ async function start() {
       onStart: () => {
         const { scene, camera, renderer } = XR8.Threejs.xrScene();
         xrCamera = camera;
+        xrScene = scene;
         camera.position.set(0, EYE_HEIGHT_M, 0);
         XR8.XrController.updateCameraProjectionMatrix({ origin: camera.position, facing: camera.quaternion });
         attachStage(scene, renderer);
@@ -178,6 +181,8 @@ async function start() {
         // the Portal and Take photo buttons in index.html.
         // buildPortal(scene);
         setTimeout(() => { if (!personFinding) startPersonFinder(); }, 6000);
+        // Opened from a Youth Speak sign with the phone's own camera (?spot=C).
+        if (spotFromLink) setTimeout(() => flash(`You scanned sign ${spotFromLink}. Open the agenda, pick a session and tap "Directions to the room"`, 7000), 1500);
         running = true;
         runningSince = Date.now();
         clearTimeout(slowNote);
@@ -206,12 +211,14 @@ async function start() {
         updateStage();
         updateInView();
         updateAimLabel();
+        updateHologram();
       },
       onRender: () => {
         if (!xrCamera) return;
         renderedFrames++;
         if (photoWanted) capturePhoto();
         if (personFinding) grabPersonFrame();
+        if (nav.active) grabQrFrame();
         drawBodyLine();
         if (scanning) grabScanFrame();
       },
@@ -242,8 +249,21 @@ const SOLO = { dx: -414, dy: 658, scale: 1.9 };   // logo alone: big, in the mid
 const SLIDE_PX = (BRIEF_BOX.x + BRIEF_BOX.w - STAGE_W) / 2; // shift so card + brief are centred
 const OPEN_MS = 600, BRIEF_MS = 380;
 
+// Youth Speak visual identity (YouthSpeak V02 "Mozaik"): colours, type and mosaic tiles.
+const YS = {
+  astro: '#7552CC',     // main colour
+  palinic: '#371A69',   // text and contrast
+  marsh: '#AD8AFF',     // tiles
+  gold: '#FFC83D',      // accent 1
+  orange: '#FF914D',    // accent 2
+  lavender: '#F3EFFF',  // background
+  line: '#DCD3F7',
+  muted: '#6E5F99',
+};
 const FONT = 'Lato, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
-const font = (weight, size) => `${weight} ${size}px ${FONT}`;
+const HEAD = `Unbounded, ${FONT}`;  // headlines: Unbounded ExtraBold (as used in the guidelines file), mixed case
+const LABEL = `Raleway, ${FONT}`;   // labels, pills, dates: Raleway ExtraBold, spaced capitals
+const font = (weight, size, family = FONT) => `${weight} ${size}px ${family}`;
 
 let stage = null;     // meshes, canvases and tap areas (see buildStage)
 let openT = 0;        // 0 = logo alone, 1 = agenda open (animated)
@@ -257,7 +277,8 @@ const sy = (py) => STAGE_H / 2 - py;
 function loadFonts() {
   if (!document.fonts || !document.fonts.load) return Promise.resolve();
   const sample = 'AaZz09ČčĆćĐđŠšŽž';
-  const all = Promise.all(['300', '400', '900'].map((w) => document.fonts.load(font(w, 40), sample).catch(() => null)));
+  const faces = [font(300, 40), font(400, 40), font(700, 40), font(900, 40), font(800, 40, 'Unbounded'), font(800, 40, 'Raleway')];
+  const all = Promise.all(faces.map((f) => document.fonts.load(f, sample).catch(() => null)));
   return Promise.race([all, new Promise((r) => setTimeout(r, 4000))]);
 }
 
@@ -272,39 +293,84 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-// The purple card of the design: a 140° gradient with a grey glow in the bottom-left corner.
-function paintCard(ctx, w, h) {
+// One mosaic tile of size s at (x, y). Shapes from the identity: drop (speech bubble), leaf, quarter circle,
+// half circle, circle, ring, square, dot.
+function tile(ctx, kind, x, y, s, color, turn = 0) {
   ctx.save();
-  roundRect(ctx, 0, 0, w, h, 112);
+  ctx.translate(x + s / 2, y + s / 2);
+  ctx.rotate((turn * Math.PI) / 2);
+  ctx.translate(-s / 2, -s / 2);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.beginPath();
+  const r = s / 2;
+  const corners = (tl, tr, br, bl) => {
+    ctx.moveTo(tl, 0);
+    ctx.lineTo(s - tr, 0); if (tr) ctx.arcTo(s, 0, s, tr, tr);
+    ctx.lineTo(s, s - br); if (br) ctx.arcTo(s, s, s - br, s, br);
+    ctx.lineTo(bl, s); if (bl) ctx.arcTo(0, s, 0, s - bl, bl);
+    ctx.lineTo(0, tl); if (tl) ctx.arcTo(0, 0, tl, 0, tl);
+    ctx.closePath();
+  };
+  switch (kind) {
+    case 'drop': corners(r, r, r, 0); ctx.fill(); break;
+    case 'leaf': corners(r, 0, r, 0); ctx.fill(); break;
+    case 'quarter': ctx.moveTo(0, s); ctx.lineTo(0, 0); ctx.arc(0, s, s, -Math.PI / 2, 0); ctx.closePath(); ctx.fill(); break;
+    case 'half': ctx.moveTo(0, s); ctx.arc(r, s, r, Math.PI, 0); ctx.closePath(); ctx.fill(); break;
+    case 'circle': ctx.arc(r, r, r, 0, Math.PI * 2); ctx.fill(); break;
+    case 'ring': ctx.lineWidth = s * 0.17; ctx.arc(r, r, r - s * 0.085, 0, Math.PI * 2); ctx.stroke(); break;
+    case 'square': ctx.rect(0, 0, s, s); ctx.fill(); break;
+    case 'dot': ctx.arc(r, r, s * 0.18, 0, Math.PI * 2); ctx.fill(); break;
+    default: break;
+  }
+  ctx.restore();
+}
+
+// A solid card with the identity's rounded corners.
+function paintSurface(ctx, w, h, color, radius = 112) {
+  ctx.save();
+  roundRect(ctx, 0, 0, w, h, radius);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+}
+
+// Kept for the arrival card: the main purple with a small mosaic.
+function paintCard(ctx, w, h) {
+  paintSurface(ctx, w, h, YS.astro, Math.min(112, h * 0.18));
+  ctx.save();
+  roundRect(ctx, 0, 0, w, h, Math.min(112, h * 0.18));
   ctx.clip();
-  const a = (140 * Math.PI) / 180, dx = Math.sin(a), dy = -Math.cos(a);
-  const len = Math.abs(w * dx) + Math.abs(h * dy);
-  const g = ctx.createLinearGradient(w / 2 - (dx * len) / 2, h / 2 - (dy * len) / 2, w / 2 + (dx * len) / 2, h / 2 + (dy * len) / 2);
-  g.addColorStop(0, '#9d85eb');
-  g.addColorStop(0.44, '#7854cf');
-  g.addColorStop(0.72, '#5a3bb2');
-  g.addColorStop(1, '#442997');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, w, h);
-  ctx.translate(0, h);
-  ctx.scale(1.2 * w, 0.9 * h);
-  const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-  glow.addColorStop(0, 'rgba(120, 120, 150, 0.35)');
-  glow.addColorStop(0.55, 'rgba(120, 120, 150, 0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(-1, -1, 2, 2);
+  const s = h * 0.2;
+  tile(ctx, 'quarter', w - 2 * s, h - s, s, YS.gold, 0);
+  tile(ctx, 'drop', w - s, h - s, s, YS.marsh, 2);
+  tile(ctx, 'circle', w - s, h - 2 * s, s, YS.orange);
   ctx.restore();
 }
 
 // Text on one line, shrunk if it is wider than maxWidth.
-function fitText(ctx, text, x, y, weight, size, maxWidth) {
+function fitText(ctx, text, x, y, weight, size, maxWidth, family = FONT) {
   let s = size;
-  ctx.font = font(weight, s);
+  ctx.font = font(weight, s, family);
   while (s > 12 && ctx.measureText(text).width > maxWidth) {
     s -= 2;
-    ctx.font = font(weight, s);
+    ctx.font = font(weight, s, family);
   }
   ctx.fillText(text, x, y);
+}
+
+// Spaced capitals (Raleway ExtraBold), drawn letter by letter so it works in every browser.
+function spacedText(ctx, text, x, y, size, color, align = 'left', spacing = 0.14, maxWidth = 0) {
+  const t = String(text).toUpperCase();
+  let s = size;
+  const widthAt = (sz) => { ctx.font = font(800, sz, LABEL); return [...t].reduce((a, ch) => a + ctx.measureText(ch).width + sz * spacing, 0) - sz * spacing; };
+  let w = widthAt(s);
+  while (maxWidth && w > maxWidth && s > 12) { s -= 2; w = widthAt(s); }
+  ctx.font = font(800, s, LABEL);
+  ctx.fillStyle = color;
+  ctx.textAlign = 'left';
+  let cx = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
+  for (const ch of t) { ctx.fillText(ch, cx, y); cx += ctx.measureText(ch).width + s * spacing; }
 }
 
 function wrapLines(ctx, text, maxWidth) {
@@ -320,115 +386,152 @@ function wrapLines(ctx, text, maxWidth) {
   return lines;
 }
 
-function pill(ctx, x, y, w, h, fill, border, label, weight, size) {
-  roundRect(ctx, x, y, w, h, 56);
-  ctx.fillStyle = fill;
-  ctx.fill();
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = border;
-  ctx.stroke();
-  ctx.fillStyle = '#fff';
-  ctx.textAlign = 'center';
+// A pill button: filled or outlined, with a spaced-capitals label.
+function pill(ctx, x, y, w, h, { fill = null, stroke = null, color = '#fff', label = '', size = 30 } = {}) {
+  roundRect(ctx, x, y, w, h, h / 2);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.lineWidth = 4; ctx.strokeStyle = stroke; ctx.stroke(); }
   ctx.textBaseline = 'middle';
-  fitText(ctx, label, x + w / 2, y + h / 2 + 1, weight, size, w - 40);
+  spacedText(ctx, label, x + w / 2, y + h / 2 + 2, size, color, 'center', 0.12, w - 50);
 }
+
+const BULLETS = [['drop', YS.astro], ['quarter', YS.gold], ['half', YS.orange], ['circle', YS.marsh], ['square', YS.astro], ['leaf', YS.gold]];
+const ROW_H = 150, ROWS_TOP = 330;
 
 function cardHeight() {
-  const n = content.sessions.length;
-  return Math.max(1360, 373 + n * 131 + Math.max(0, n - 1) * 47 + 76 + 122 + 123);
+  return ROWS_TOP + content.sessions.length * ROW_H + 70 + 116 + 96;
 }
 
+// The agenda card, after the identity's "Agenda" template: lavender card, "Agenda" in Unbounded,
+// a row per session with a mosaic bullet, the time in Raleway and the title in Lato.
 function drawCard() {
   const { cardCanvas: cv } = stage;
   const w = CARD_BOX.w, h = cardHeight();
   cv.width = w; cv.height = h;
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, w, h);
-  paintCard(ctx, w, h);
-  ctx.fillStyle = '#fff';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  fitText(ctx, content.forumTitle, w / 2, 150, 900, 104, w - 90);
-  ctx.font = font(300, 62);
-  ctx.fillText('AGENDA', w / 2, 241);
+  paintSurface(ctx, w, h, YS.lavender);
+  // mosaic accent next to the title (the logo sits on the top-right corner)
+  tile(ctx, 'drop', 640, 92, 96, YS.astro, 3);
+  tile(ctx, 'quarter', 736, 92, 96, YS.gold, 1);
+  ctx.fillStyle = YS.palinic;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  fitText(ctx, 'Agenda', 92, 200, 800, 124, 520, HEAD);
+  ctx.textBaseline = 'alphabetic';
+  spacedText(ctx, content.agendaLabel || content.forumTitle, 98, 262, 32, YS.astro, 'left', 0.16, 860);
 
   const areas = [];
-  let y = 373;
+  let y = ROWS_TOP;
   content.sessions.forEach((s, i) => {
-    const x = 173, pw = w - 173 - 134, ph = 131;
     const selected = i === selectedSession;
-    roundRect(ctx, x, y, pw, ph, 56);
-    ctx.fillStyle = selected ? 'rgba(255, 255, 255, 0.26)' : 'rgba(104, 52, 132, 0.2)';
-    ctx.fill();
-    ctx.lineWidth = selected ? 3 : 1.5;
-    ctx.strokeStyle = selected ? '#fff' : 'rgba(255, 255, 255, 0.22)';
-    ctx.stroke();
-    ctx.fillStyle = '#fff';
-    fitText(ctx, s.title, x + pw / 2, y + 45.5, 900, 48, pw - 80);
-    fitText(ctx, `${s.room}  |  ${s.time}`, x + pw / 2, y + 94.5, 300, 30, pw - 80);
-    areas.push({ x, y, w: pw, h: ph, name: `session${i}`, tap: () => showBrief(i) });
-    y += ph + 47;
+    if (selected) { roundRect(ctx, 60, y + 10, w - 120, ROW_H - 20, 40); ctx.fillStyle = '#E4DAFF'; ctx.fill(); }
+    ctx.fillStyle = YS.line;
+    ctx.fillRect(92, y, w - 184, 3);
+    const [kind, color] = BULLETS[i % BULLETS.length];
+    tile(ctx, kind, 96, y + ROW_H / 2 - 22, 44, color);
+    ctx.textBaseline = 'middle';
+    spacedText(ctx, s.time, 176, y + ROW_H / 2 + 2, 40, YS.astro, 'left', 0.04);
+    ctx.fillStyle = YS.palinic;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    fitText(ctx, s.title, 360, y + 70, 700, 46, w - 360 - 110);
+    ctx.fillStyle = YS.muted;
+    fitText(ctx, s.room, 360, y + 114, 400, 34, w - 360 - 110);
+    areas.push({ x: 60, y, w: w - 120, h: ROW_H, name: `session${i}`, tap: () => showBrief(i) });
+    y += ROW_H;
   });
-  y += 76 - 47;
-  pill(ctx, 208, y, 340, 122, 'rgba(255, 255, 255, 0.22)', 'rgba(255, 255, 255, 0.24)', 'Close agenda', 300, 30);
-  pill(ctx, 579, y, 340, 122, '#6c4ebf', 'rgba(255, 255, 255, 0.24)', 'Scavenger Hunt', 900, 30);
-  areas.push({ x: 208, y, w: 340, h: 122, name: 'close', tap: closeAgenda });
-  areas.push({ x: 579, y, w: 340, h: 122, name: 'hunt', tap: openHunt });
+  ctx.fillStyle = YS.line;
+  ctx.fillRect(92, y, w - 184, 3);
+  y += 70;
+  pill(ctx, 92, y, 450, 116, { fill: YS.astro, color: '#fff', label: 'Scavenger hunt', size: 30 });
+  pill(ctx, 572, y, 425, 116, { stroke: YS.astro, color: YS.astro, label: 'Close agenda', size: 30 });
+  areas.push({ x: 572, y, w: 425, h: 116, name: 'close', tap: closeAgenda });
+  areas.push({ x: 92, y, w: 450, h: 116, name: 'hunt', tap: openHunt });
   stage.cardAreas = areas;
   stage.cardH = h;
   refreshTexture('card', cv);
 }
 
+// The brief, after the identity's speaker template: purple card, gold label pill, Unbounded title, mosaic corner.
 function drawBrief(index) {
   const s = content.sessions[index];
   const { briefCanvas: cv } = stage;
   const w = BRIEF_BOX.w, pad = 84, inner = w - pad * 2;
   const measure = cv.getContext('2d');
-  // Lay the text out first to know how tall the brief must be.
-  const blocks = [
-    { text: s.title, weight: 900, size: 76, lh: 84 },
-    { text: `${s.room}  |  ${s.time}`, weight: 300, size: 46, lh: 58 },
-    { text: `Speaker: ${s.speaker}`, weight: 400, size: 42, lh: 58 },
-    { text: s.brief, weight: 400, size: 42, lh: 58 },
-  ].map((b) => { measure.font = font(b.weight, b.size); return { ...b, lines: wrapLines(measure, b.text, inner) }; });
-  const textH = blocks.reduce((sum, b) => sum + b.lines.length * b.lh, 0) + 30 * (blocks.length - 1);
-  const buttonsH = 122 + 30 + 122;
-  const h = Math.max(stage.cardH, 98 + textH + 50 + buttonsH + 100);
+  measure.font = font(800, 72, HEAD);
+  const titleLines = wrapLines(measure, s.title, inner - 150);
+  measure.font = font(700, 40);
+  const speakerLines = wrapLines(measure, `Speaker: ${s.speaker}`, inner);
+  measure.font = font(400, 40);
+  const briefLines = wrapLines(measure, s.brief, inner);
+  const textH = 64 + 50 + titleLines.length * 92 + 30 + speakerLines.length * 56 + 24 + briefLines.length * 56;
+  const buttonsH = 116 + 28 + 116;
+  const h = Math.max(stage.cardH, 96 + textH + 70 + buttonsH + 96);
 
   cv.width = w; cv.height = h;
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, w, h);
-  paintCard(ctx, w, h);
-  ctx.fillStyle = '#fff';
-  ctx.textAlign = 'left';
+  paintSurface(ctx, w, h, YS.astro);
+  ctx.save(); roundRect(ctx, 0, 0, w, h, 112); ctx.clip();
+  tile(ctx, 'circle', w - 190, 70, 120, YS.marsh);
+  tile(ctx, 'quarter', w - 190, 190, 120, YS.gold, 0);
+  tile(ctx, 'drop', w - 310, 190, 120, YS.orange, 1);
+  ctx.restore();
+  // label pill: room and time
+  const label = `${s.room}  ·  ${s.time}`;
+  ctx.font = font(800, 28, LABEL);
+  const lw = Math.min(inner - 150, [...label].reduce((a, ch) => a + ctx.measureText(ch.toUpperCase()).width + 28 * 0.14, 0) + 60);
+  roundRect(ctx, pad, 96, lw, 64, 32); ctx.fillStyle = YS.gold; ctx.fill();
   ctx.textBaseline = 'middle';
-  let y = 98;
-  for (const b of blocks) {
-    ctx.font = font(b.weight, b.size);
-    for (const line of b.lines) { ctx.fillText(line, pad, y + b.lh / 2); y += b.lh; }
-    y += 30;
-  }
-  const yClose = h - 100 - 122, yDirs = yClose - 30 - 122;
-  pill(ctx, pad, yDirs, inner, 122, '#6c4ebf', 'rgba(255, 255, 255, 0.24)', 'Directions to the room', 900, 40);
-  pill(ctx, pad, yClose, inner, 122, 'rgba(255, 255, 255, 0.22)', 'rgba(255, 255, 255, 0.24)', 'Close brief', 300, 40);
+  spacedText(ctx, label, pad + lw / 2, 96 + 34, 28, YS.palinic, 'center', 0.14, lw - 40);
+  // title, speaker, brief
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  let y = 96 + 64 + 50;
+  ctx.fillStyle = '#fff';
+  ctx.font = font(800, 72, HEAD);
+  for (const line of titleLines) { y += 72; ctx.fillText(line, pad, y); y += 14; }
+  y += 30;
+  ctx.font = font(700, 40);
+  for (const line of speakerLines) { y += 48; ctx.fillText(line, pad, y); y += 8; }
+  y += 24;
+  ctx.font = font(400, 40);
+  ctx.globalAlpha = 0.92;
+  for (const line of briefLines) { y += 48; ctx.fillText(line, pad, y); y += 8; }
+  ctx.globalAlpha = 1;
+  const yClose = h - 96 - 116, yDirs = yClose - 28 - 116;
+  pill(ctx, pad, yDirs, inner, 116, { fill: YS.gold, color: YS.palinic, label: 'Directions to the room', size: 32 });
+  pill(ctx, pad, yClose, inner, 116, { stroke: '#fff', color: '#fff', label: 'Close brief', size: 32 });
   stage.briefAreas = [
-    { x: pad, y: yDirs, w: inner, h: 122, name: 'directions', tap: () => openDirections(index) },
-    { x: pad, y: yClose, w: inner, h: 122, name: 'closeBrief', tap: closeBrief },
+    { x: pad, y: yDirs, w: inner, h: 116, name: 'directions', tap: () => openDirections(index) },
+    { x: pad, y: yClose, w: inner, h: 116, name: 'closeBrief', tap: closeBrief },
   ];
   stage.briefH = h;
   refreshTexture('brief', cv);
 }
 
+// The back, seen from behind: dark purple with the slogan and a mosaic band.
 function drawBackCard() {
   const cv = stage.backCanvas;
   const w = CARD_BOX.w, h = stage.cardH;
   cv.width = w; cv.height = h;
   const ctx = cv.getContext('2d');
-  paintCard(ctx, w, h);
+  paintSurface(ctx, w, h, YS.palinic);
+  ctx.save(); roundRect(ctx, 0, 0, w, h, 112); ctx.clip();
+  const s = w / 6, ky = h - s * 2;
+  const band = [['drop', YS.astro, 0], ['quarter', YS.gold, 1], ['circle', YS.orange, 0], ['half', YS.marsh, 0], ['ring', YS.gold, 0], ['leaf', YS.astro, 0],
+    ['square', YS.marsh, 0], ['drop', YS.orange, 2], ['half', YS.gold, 2], ['circle', YS.astro, 0], ['quarter', YS.orange, 3], ['dot', YS.gold, 0]];
+  band.forEach(([k, c, t], i) => tile(ctx, k, (i % 6) * s, ky + Math.floor(i / 6) * s, s, c, t));
+  ctx.restore();
+  const [l1, l2] = (content.slogan || 'Every voice is|part of the picture.').split('|');
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = '#fff';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  fitText(ctx, content.forumTitle, w / 2, h / 2, 900, 104, w - 90);
+  fitText(ctx, l1, 92, 300, 800, 96, w - 184, HEAD);
+  ctx.fillStyle = YS.gold;
+  fitText(ctx, l2 || '', 92, 420, 800, 96, w - 184, HEAD);
+  spacedText(ctx, content.forumTitle, 98, 520, 32, YS.marsh, 'left', 0.16, w - 190);
   refreshTexture('back', cv);
 }
 
@@ -529,6 +632,7 @@ function updateStage() {
   const dt = lastFrameAt ? Math.min(100, now - lastFrameAt) : 16;
   lastFrameAt = now;
   updatePortal(dt);
+  updateNav(dt);
   openT = Math.min(1, Math.max(0, openT + (agendaOpen ? 1 : -1) * (dt / OPEN_MS)));
   const briefWanted = agendaOpen && selectedSession >= 0;
   briefT = Math.min(1, Math.max(0, briefT + (briefWanted ? 1 : -1) * (dt / BRIEF_MS)));
@@ -777,8 +881,8 @@ const PORTAL_OPEN_MS = 1700, PORTAL_CLOSE_MS = 700;
 const PORTAL_FRONT_M = 0.8;      // how far the tunnel reaches out from the wall
 const PORTAL_CENTRE_M = 1.05;    // height of the tunnel's middle near you (a standing person fits inside)
 const RING_PALETTE = {
-  purple: '#7551cc', light: '#9d85eb', deep: '#442997', mid: '#5a3bb2',
-  ink: '#2b1a66', lavender: '#e6dff8', white: '#ffffff',
+  purple: '#7552CC', light: '#AD8AFF', deep: '#371A69', mid: '#FF914D',
+  ink: '#371A69', lavender: '#FFC83D', white: '#ffffff',
 };
 // Front to back, these are the patterns. Each ring: pattern, inner hole (share of the radius), colours.
 const RING_DESIGNS = [
@@ -1162,7 +1266,7 @@ function loadPersonFinder() {
   if (personWorker) personWorker.terminate();
   personState = 'loading';
   try {
-    personWorker = new Worker('person-worker.js?v=14');
+    personWorker = new Worker('person-worker.js?v=16');
   } catch (e) {
     console.warn('Person finder:', e);
     personState = 'error';
@@ -1189,7 +1293,7 @@ function grabPersonFrame() {
   const now = Date.now();
   if (personBusy && now - personBusySince > 3000) personBusy = false;
   if (!personFinding || personState !== 'ready' || personBusy || now - personLastGrab < PERSON_EVERY_MS) return;
-  if (scanning || currentSheet || document.hidden) return; // pause while the pen is searched for or a panel is open
+  if (scanning || nav.active || currentSheet || document.hidden) return; // pause during the hunt, directions or a panel
   const v = cameraVideo;
   if (!v || v.readyState < 2 || !v.videoWidth || !xrCamera) return;
   personLastGrab = now;
@@ -1359,7 +1463,7 @@ function showPhoto() {
 const LINE_LOOP_S = 9;           // seconds for the head of the line to go once around the whole route
 const LINE_LENGTH = 0.42;        // how much of the route the line covers at a time (0..1)
 const LINE_SAMPLES = 260;
-const LINE_COLOURS = { edge: '#2b1a66', body: '#7551cc', stripe: '#ffffff' };
+const LINE_COLOURS = { edge: '#371A69', body: '#7552CC', stripe: '#FFC83D' }; // Palinic, Astro, Zlatna
 const KP_SMOOTH_MS = 70;         // smoothing of the body points (higher = calmer but slower to follow)
 
 const body2d = {
@@ -1568,7 +1672,7 @@ function drawBodyLine() {
   const now = performance.now();
   const dt = lineDrawnAt ? Math.min(100, now - lineDrawnAt) : 16;
   lineDrawnAt = now;
-  const seen = now - body2d.seenAt < PERSON_LOST_MS && !currentSheet && !scanning;
+  const seen = now - body2d.seenAt < PERSON_LOST_MS && !currentSheet && !scanning && !rewardOpen;
   body2d.presence = Math.min(1, Math.max(0, body2d.presence + (seen ? dt / 350 : -dt / 450)));
   smoothBodyPoints(dt);
 
@@ -1633,7 +1737,7 @@ function drawBodyLine() {
 // on iPhone and Android alike.
 
 const LOGO_W = 460, LOGO_H = 550;
-const LOGO_RGB = [117, 81, 204];
+const LOGO_RGB = [117, 82, 204]; // Astro Purple #7552CC
 
 function createLogo() {
   const canvas = el('canvas', { width: LOGO_W, height: LOGO_H });
@@ -1801,7 +1905,7 @@ function ensureModel() {
   modelState = 'loading';
   updateChrome();
   try {
-    worker = new Worker('pen-worker.js?v=14');
+    worker = new Worker('pen-worker.js?v=16');
   } catch (e) {
     console.warn('Hunt worker:', e);
     setModelState('error');
@@ -1833,6 +1937,7 @@ function ensureModel() {
 }
 
 function startScanning() {
+  unlockCharacterVideos(); // this is a tap: lets the character speak with sound later
   closeSheet();
   streaks.clear();
   scanning = true;
@@ -1892,65 +1997,485 @@ function handlePrediction(probs, ms) {
 // ---------------------------------------------------------------- scavenger hunt
 
 function onHuntObjectFound(item) {
-  if (currentSheet && currentSheet.kind === 'discovery') return;
+  if (rewardOpen) return;
   if (currentSheet && currentSheet.kind !== 'hunt') return; // don't interrupt directions or the leaderboard
   const until = discoveryCooldown.get(item.id) || 0;
   if (Date.now() < until) return;
-  showDiscovery(item);
+  showReward(item);
 }
 
-function showDiscovery(item) {
-  const already = isFound(item);
-  const videoBox = el('div', { class: 'video-box' });
-  const video = el('video', { src: item.video, playsinline: true, controls: true, muted: true, autoplay: true, preload: 'auto' });
-  video.muted = true;
-  video.addEventListener('error', () => {
-    videoBox.replaceChildren(`Video placeholder: add ${item.video}`);
+// ---------------------------------------------------------------- the character as a hologram in the room
+// When an object is found, its character appears in the room, floating above the spot where the camera
+// found the object (at least 1.4 m away, so he fits on the screen), life-size (head and shoulders, about 60 cm tall), with his face at about eye height.
+// He stays there like the agenda does: walk around, step back, he keeps floating in the same spot and
+// turns to face you. A beam of light rises from the object to him, and "+100" pops up above his head.
+// The look: the video tinted in the Youth Speak purples, a soft glowing edge, scan lines, a slow flicker,
+// and he is "printed" from the bottom up by a gold line when he appears.
+
+const HOLO_H = 0.62;                       // height of the bust in metres (life-size head and shoulders)
+const HOLO_MIN_M = 1.4, HOLO_MAX_M = 2.4;  // how far from the phone he floats (so he always fits on screen)
+const HOLO_IN_MS = 1500, HOLO_OUT_MS = 650;
+const HOLO_POINTS_AT_MS = 900, HOLO_POINTS_FOR_MS = 6500;
+
+let xrScene = null;
+let holo = null; // see showHologram
+const _hv = new THREE.Vector3(), _hv2 = new THREE.Vector3();
+const hexVec = (h) => new THREE.Color(h);
+
+// Where the object is: the middle of the screen (the detector looks at the middle square), at the depth
+// of the nearest tracked point there, or on the floor, or 70 cm away if the room gives no clue.
+function objectPoint() {
+  xrCamera.updateMatrixWorld();
+  xrCamera.projectionMatrixInverse.copy(xrCamera.projectionMatrix).invert();
+  _aimRay.setFromCamera(_centre, xrCamera);
+  const o = _aimRay.ray.origin.clone(), d = _aimRay.ray.direction.clone();
+  try {
+    const hits = (window.XR8.XrController.hitTest(0.5, 0.5, ['FEATURE_POINT']) || [])
+      .map((h) => new THREE.Vector3(h.position.x, h.position.y, h.position.z))
+      .filter((p) => { const t = p.distanceTo(o); return t > 0.25 && t < 3; })
+      .sort((a, b) => a.distanceTo(o) - b.distanceTo(o));
+    if (hits.length) return { point: hits[0], how: 'points' };
+  } catch { /* use the floor or the guess */ }
+  const ground = floorPoint(o, d);
+  if (ground && ground.distanceTo(o) < 3) return { point: ground, how: 'floor' };
+  return { point: o.addScaledVector(d, 0.7), how: 'guess' };
+}
+
+function holoBustMaterial(texture) {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      map: { value: texture },
+      time: { value: 0 },
+      reveal: { value: 0 },
+      fade: { value: 1 },
+      texel: { value: new THREE.Vector2(1 / 412, 1 / 342) },
+      cDeep: { value: hexVec(YS.palinic) },
+      cMain: { value: hexVec(YS.astro) },
+      cLight: { value: hexVec(YS.lavender) },
+      cGlow: { value: hexVec(YS.marsh) },
+      cGold: { value: hexVec(YS.gold) },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform sampler2D map; uniform float time, reveal, fade; uniform vec2 texel;
+      uniform vec3 cDeep, cMain, cLight, cGlow, cGold;
+      varying vec2 vUv;
+      // The video holds the picture on its left half and the cut-out (white = him) on its right half.
+      float matte(vec2 uv) { uv = clamp(uv, vec2(0.003), vec2(0.997)); return texture2D(map, vec2(0.5 + uv.x * 0.5, uv.y)).r; }
+      vec3 picture(vec2 uv) { uv = clamp(uv, vec2(0.003), vec2(0.997)); return texture2D(map, vec2(uv.x * 0.5, uv.y)).rgb; }
+      float hash(float n) { return fract(sin(n) * 43758.5453); }
+      void main() {
+        vec2 uv = vUv;
+        // now and then a thin band of him slips sideways for a moment (a hologram glitch)
+        float slot = floor(time * 6.0);
+        float glitch = step(0.9, hash(slot)) * step(0.82, hash(floor(uv.y * 40.0) + slot * 13.0));
+        uv.x += glitch * (hash(slot * 7.0) - 0.5) * 0.06;
+
+        float a = matte(uv);
+        vec2 d = texel * 3.0;
+        float near = (matte(uv + vec2(d.x, 0.0)) + matte(uv - vec2(d.x, 0.0)) + matte(uv + vec2(0.0, d.y)) + matte(uv - vec2(0.0, d.y))) * 0.25;
+        float far = (matte(uv + vec2(d.x * 3.0, 0.0)) + matte(uv - vec2(d.x * 3.0, 0.0)) + matte(uv + vec2(0.0, d.y * 3.0)) + matte(uv - vec2(0.0, d.y * 3.0))) * 0.25;
+
+        vec3 rgb = picture(uv);
+        float l = dot(rgb, vec3(0.299, 0.587, 0.114));
+        vec3 tint = l < 0.5 ? mix(cDeep, cMain, l * 2.0) : mix(cMain, cLight, l * 2.0 - 1.0);
+        vec3 col = mix(rgb, tint, 0.62);
+
+        float rim = clamp(abs(near - a) * 3.5, 0.0, 1.0);          // the outline glows
+        col += cGlow * rim * 0.9;
+        float halo = max(far - a, 0.0) * 0.45;                       // a soft glow just outside him
+
+        col *= 0.84 + 0.16 * sin(vUv.y * 280.0 - time * 6.0);        // scan lines
+        float bar = exp(-pow((vUv.y - fract(time * 0.28)) * 22.0, 2.0)); // a bright band that slides up
+        col += cLight * bar * 0.22 * a;
+
+        // appearing: printed from the bottom up, with a gold line at the edge
+        float edge = reveal - vUv.y;
+        float shown = smoothstep(0.0, 0.015, edge);
+        float line = exp(-pow(edge * 45.0, 2.0)) * (1.0 - smoothstep(1.0, 1.08, reveal));
+        col = mix(col, cGold, line * 0.9);
+
+        float flicker = 0.93 + 0.07 * sin(time * 37.0) * sin(time * 5.3);
+        float bottom = smoothstep(0.0, 0.2, vUv.y);                // he dissolves into the beam at the bottom
+        float alpha = (a * 0.9 + halo) * shown * bottom + line * 0.75 * max(a, 0.35) * step(0.0, edge + 0.04);
+        gl_FragColor = vec4(col + cGlow * halo, clamp(alpha, 0.0, 1.0) * fade * flicker);
+      }`,
   });
-  videoBox.append(video);
-  video.play().catch(() => { /* autoplay blocked: the controls let people start it */ });
+}
 
-  const actions = el('div', { class: 'sheet-actions' });
-  const renderActions = () => {
-    actions.replaceChildren();
-    actions.style.display = 'flex';
-    actions.style.flexDirection = 'column';
-    actions.style.gap = '10px';
-    if (isFound(item)) {
-      actions.append(el('button', { class: 'btn primary', onclick: () => continueHunt(item) }, 'Continue the hunt'));
-    } else {
-      actions.append(el('button', {
-        class: 'btn primary',
-        onclick: () => {
-          claim(item);
-          actions.replaceChildren(
-            el('p', { class: 'big' }, `+${item.points} points! Total: ${score()}`),
-            el('button', { class: 'btn primary', onclick: () => continueHunt(item) }, 'Continue the hunt'),
-          );
-        },
-      }, `Claim ${item.points} points`));
-    }
-    actions.append(el('button', { class: 'btn', onclick: () => { cooldown(item); closeSheet(); } }, 'Close'));
-  };
-  renderActions();
+function holoBeamMaterial() {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: { time: { value: 0 }, fade: { value: 0 }, cMain: { value: hexVec(YS.astro) }, cGlow: { value: hexVec(YS.marsh) } },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform float time, fade; uniform vec3 cMain, cGlow; varying vec2 vUv;
+      void main() {
+        float rays = 0.55 + 0.45 * sin(vUv.x * 6.2832 * 9.0 + time * 1.4) * sin(vUv.x * 6.2832 * 4.0 - time * 0.9);
+        float rise = 0.75 + 0.25 * sin(vUv.y * 30.0 - time * 7.0);
+        float along = (1.0 - vUv.y * 0.55) * smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.85, vUv.y);
+        vec3 col = mix(cMain, cGlow, vUv.y);
+        gl_FragColor = vec4(col * 0.5 * rays * rise * along * fade, 1.0);
+      }`,
+  });
+}
 
-  openSheet('discovery', item.id,
-    el('h2', {}, already ? `Already found: ${item.name}` : `You found: ${item.name}`),
-    videoBox,
-    el('p', { class: 'muted' }, 'Tap the video for sound.'),
-    el('p', { class: 'quote' }, `"${item.line}"`),
-    el('p', {}, item.fact),
-    actions,
+function ringTexture(color, glow) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(128, 128, 20, 128, 128, 128);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(0.62, glow);
+  g.addColorStop(0.78, color);
+  g.addColorStop(0.86, glow);
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 5;
+  ctx.setLineDash([18, 12]);
+  ctx.beginPath(); ctx.arc(128, 128, 76, 0, Math.PI * 2); ctx.stroke();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function flatDisc(texture, size) {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(size, size),
+    new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false }),
   );
+  m.rotation.x = -Math.PI / 2;
+  return m;
+}
+
+// "+100 points" in the identity: a gold circle with an orange drop and a marshmallow quarter.
+function pointsTexture(newly, points) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const ctx = c.getContext('2d');
+  tile(ctx, 'drop', 330, 48, 112, YS.orange, 0);
+  tile(ctx, 'quarter', 52, 320, 112, YS.marsh, 0);
+  ctx.fillStyle = YS.gold;
+  ctx.beginPath(); ctx.arc(256, 256, 176, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = YS.palinic;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  fitText(ctx, newly ? `+${points}` : '✓', 256, 282, 800, newly ? 112 : 150, 300, HEAD);
+  spacedText(ctx, newly ? 'points' : 'counted', 256, 344, 30, YS.palinic, 'center', 0.16);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function showHologram(item, video, newly) {
+  if (holo) removeHologram();
+  if (!xrScene || !xrCamera || !video) return false;
+  const { point, how } = objectPoint();
+  const cam = xrCamera.position;
+
+  // where he floats: in the direction of the object, between 1.4 and 2.4 m away, face at about eye height
+  const flat = _hv.set(point.x - cam.x, 0, point.z - cam.z);
+  let dist = flat.length();
+  if (dist < 0.05) { xrCamera.getWorldDirection(flat); flat.y = 0; dist = 0; }
+  flat.normalize();
+  const d = Math.min(HOLO_MAX_M, Math.max(HOLO_MIN_M, dist));
+  const baseY = Math.min(cam.y - 0.35, Math.max(cam.y - 0.75, point.y + 0.12)); // above the object, but never far from eye height
+  const centre = new THREE.Vector3(cam.x + flat.x * d, baseY + HOLO_H / 2, cam.z + flat.z * d);
+
+  const texture = new THREE.VideoTexture(video);
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+
+  const group = new THREE.Group();
+  group.position.copy(centre);
+  const width = HOLO_H * (412 / 342);
+  const bust = new THREE.Mesh(new THREE.PlaneGeometry(width, HOLO_H), holoBustMaterial(texture));
+  bust.renderOrder = 6;
+  group.add(bust);
+  // the glowing pad he floats on
+  const pad = flatDisc(ringTexture('rgba(173,138,255,0.95)', 'rgba(117,82,204,0.35)'), 0.62);
+  pad.position.y = -HOLO_H / 2 - 0.01;
+  pad.renderOrder = 4;
+  group.add(pad);
+  xrScene.add(group);
+
+  // the beam from the object up to the pad, and a small gold ring on the object
+  const base = new THREE.Vector3(centre.x, baseY - 0.01, centre.z);
+  const beamDir = _hv2.copy(base).sub(point);
+  const beamLen = Math.max(0.05, beamDir.length());
+  const beamGeo = new THREE.CylinderGeometry(0.27, 0.035, 1, 48, 1, true);
+  beamGeo.translate(0, 0.5, 0);
+  const beam = new THREE.Mesh(beamGeo, holoBeamMaterial());
+  beam.position.copy(point);
+  beam.quaternion.setFromUnitVectors(AXIS_Y, beamDir.normalize());
+  beam.scale.set(1, beamLen, 1);
+  beam.renderOrder = 3;
+  const spot = flatDisc(ringTexture('rgba(255,200,61,0.95)', 'rgba(255,145,77,0.35)'), 0.16);
+  spot.position.copy(point);
+  spot.renderOrder = 4;
+  xrScene.add(beam, spot);
+
+  const points = new THREE.Sprite(new THREE.SpriteMaterial({ map: pointsTexture(newly, item.points), transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+  points.renderOrder = 8;
+  points.visible = false;
+  xrScene.add(points);
+
+  holo = { item, video, texture, group, bust, pad, beam, spot, points, point, how, centre, baseY,
+    start: performance.now(), closing: 0, onScreen: false };
+  return true;
+}
+
+function updateHologram() {
+  if (!holo) return;
+  const now = performance.now();
+  const t = now - holo.start;
+  const secs = t / 1000;
+  let fade = 1;
+  if (holo.closing) {
+    fade = 1 - Math.min(1, (now - holo.closing) / HOLO_OUT_MS);
+    if (fade <= 0) { removeHologram(); return; }
+  }
+  const appear = Math.min(1, t / HOLO_IN_MS);
+  const u = holo.bust.material.uniforms;
+  u.time.value = secs;
+  u.reveal.value = holo.closing ? fade * 1.1 : appear * 1.1;
+  u.fade.value = holo.closing ? Math.min(1, fade * 1.5) : 1;
+  holo.beam.material.uniforms.time.value = secs;
+  holo.beam.material.uniforms.fade.value = Math.min(1, t / 500) * fade;
+  holo.pad.material.opacity = Math.min(1, t / 400) * fade;
+  holo.spot.material.opacity = (0.7 + 0.3 * Math.sin(secs * 4)) * fade;
+  holo.pad.rotation.z = secs * 0.6;
+  holo.spot.rotation.z = -secs * 1.2;
+  holo.spot.scale.setScalar(1 + 0.12 * Math.sin(secs * 4));
+
+  // he floats gently and turns to face you
+  const cam = xrCamera.position;
+  holo.group.position.y = holo.centre.y + Math.sin(secs * 1.3) * 0.012;
+  holo.group.rotation.y = Math.atan2(cam.x - holo.group.position.x, cam.z - holo.group.position.z);
+
+  // "+100" pops up above his head, bobs, then floats up and fades
+  const pt = t - HOLO_POINTS_AT_MS;
+  const p = holo.points;
+  if (pt > 0 && pt < HOLO_POINTS_FOR_MS + 900) {
+    p.visible = true;
+    const popIn = easeOutBack(Math.min(1, pt / 650));
+    const leave = Math.max(0, (pt - HOLO_POINTS_FOR_MS) / 900);
+    p.scale.setScalar(0.27 * popIn);
+    p.position.set(holo.group.position.x, holo.group.position.y + HOLO_H / 2 + 0.2 + Math.sin(secs * 2) * 0.015 + leave * 0.25, holo.group.position.z);
+    p.material.opacity = (1 - leave) * fade;
+  } else {
+    p.visible = false;
+  }
+
+  // Is he on the screen? If not, tell the user which way to turn.
+  _hv.copy(holo.group.position).applyMatrix4(xrCamera.matrixWorldInverse);
+  const behind = _hv.z > 0;
+  _hv2.copy(holo.group.position).project(xrCamera);
+  const onScreen = !behind && Math.abs(_hv2.x) < 1.05 && Math.abs(_hv2.y) < 1.1;
+  holo.onScreen = onScreen;
+  const look = $('#reward-look');
+  const name = (holo.item.character && holo.item.character.name || 'him').split(' ').pop();
+  const text = onScreen || holo.closing ? '' : behind ? `Turn around to see ${name}` : _hv.x < 0 ? `←  ${name} is to your left` : `${name} is to your right  →`;
+  if (look.textContent !== text) { look.textContent = text; look.hidden = !text; }
+}
+
+function closeHologram() {
+  if (holo && !holo.closing) holo.closing = performance.now();
+  const look = $('#reward-look');
+  look.hidden = true; look.textContent = '';
+}
+
+function removeHologram() {
+  if (!holo) return;
+  for (const o of [holo.group, holo.beam, holo.spot, holo.points]) {
+    if (o.parent) o.parent.remove(o);
+    // Geometry and pictures are freed; the materials are kept, so the GPU programs they share stay alive
+    // (freeing a program that the camera renderer restores afterwards upsets WebGL).
+    o.traverse((m) => {
+      if (m.geometry && !m.isSprite) m.geometry.dispose();
+      if (m.material && m.material.map) m.material.map.dispose();
+    });
+  }
+  holo.texture.dispose();
+  holo = null;
+}
+
+// ---------------------------------------------------------------- found an object: the reward
+// The object's character (for the pen: Slavoljub Penkala) appears as a hologram in the room (see above)
+// and speaks, with subtitles fixed at the bottom of the screen, and the points pop up above his head.
+// If the room view is not available, he appears at the bottom of the screen instead. The points are added straight away (once per object).
+// The animation is stored like the logo: the picture on the left half, a cut-out matte on the right half,
+// so he appears without the black background on every phone.
+
+let rewardOpen = false;
+let rewardState = null;   // { item, video, raf, lastTime }
+const characterVideos = new Map();
+let rewardScratch = null;
+
+function characterVideo(item) {
+  const c = item && item.character;
+  if (!c || !c.video) return null;
+  let v = characterVideos.get(item.id);
+  if (!v) {
+    v = document.createElement('video');
+    v.playsInline = true;
+    v.setAttribute('playsinline', '');
+    v.preload = 'auto';
+    v.src = c.video;
+    characterVideos.set(item.id, v);
+  }
+  return v;
+}
+
+// iPhone only plays a video with sound if it was started by a tap once. Do that (muted, for a moment)
+// on the taps that come before a find: Start and "Find the objects".
+function unlockCharacterVideos() {
+  if (!content) return;
+  for (const item of content.hunt) {
+    const v = characterVideo(item);
+    if (!v || v.dataset.unlocked) continue;
+    v.muted = true;
+    const p = v.play();
+    if (p) p.then(() => { v.pause(); v.currentTime = 0; v.dataset.unlocked = '1'; }).catch(() => {});
+  }
+}
+
+function setRewardLine(text) {
+  const line = $('#reward-line');
+  if (line.textContent === text) return;
+  line.textContent = text;
+  $('#reward-subs').classList.toggle('empty', !text);
+}
+
+function showReward(item) {
+  const newly = claim(item);
+  closeSheet();
+  if (rewardState) closeReward(false);
+  rewardOpen = true;
+  const c = item.character || {};
+  $('#reward-kicker').textContent = newly ? 'You found' : 'Found again';
+  $('#reward-title').textContent = item.name;
+  $('#points-plus').textContent = newly ? `+${item.points}` : '✓';
+  $('#points-label').textContent = newly ? 'points' : 'already counted';
+  $('#reward-total').textContent = `Your points: ${score()}`;
+  $('#reward-who').textContent = c.name || item.name;
+  $('#reward-who').hidden = !c.name;
+  $('#reward-actions').hidden = true;
+  $('#reward-sound').hidden = true;
+  $('#reward-skip').hidden = false;
+  $('#reward-subs').hidden = false;
+  setRewardLine('');
+  const reward = $('#reward');
+  reward.hidden = false;
+  reward.classList.remove('in');
+  void reward.offsetWidth; // restart the entrance animations
+  reward.classList.add('in');
+  updateChrome();
+
+  const v = characterVideo(item);
+  const canvas = $('#reward-canvas');
+  const inRoom = Boolean(v) && showHologram(item, v, newly);
+  reward.classList.toggle('ar', inRoom);
+  canvas.hidden = !v || inRoom;
+  rewardState = { item, video: v, raf: 0, lastTime: -1, inRoom };
+  if (!v) {
+    // No character video yet: show the object's line and fact instead.
+    setRewardLine([item.line, item.fact].filter(Boolean).join('  '));
+    setTimeout(() => { if (rewardState && rewardState.item === item) showRewardActions(); }, 1800);
+    return;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  try { v.currentTime = 0; } catch { /* not loaded yet: starts at 0 */ }
+  v.muted = false;
+  v.onended = () => { setRewardLine(''); showRewardActions(); };
+  v.onerror = () => { canvas.hidden = true; closeHologram(); setRewardLine([item.line, item.fact].filter(Boolean).join('  ')); showRewardActions(); };
+  v.play().catch(() => {
+    // Sound not allowed without a tap: play silently and offer a sound button.
+    v.muted = true;
+    $('#reward-sound').hidden = false;
+    v.play().catch(() => { showRewardActions(); });
+  });
+  const tick = () => {
+    if (!rewardState || rewardState.video !== v) return;
+    if (!inRoom) drawCharacterFrame(v, canvas);
+    const t = v.currentTime;
+    const cue = (c.subtitles || []).find((q) => t >= q.start && t < q.end);
+    setRewardLine(cue ? cue.text : '');
+    rewardState.raf = requestAnimationFrame(tick);
+  };
+  rewardState.raf = requestAnimationFrame(tick);
+}
+
+// Rebuilds one frame with a see-through background from the two halves of the video.
+function drawCharacterFrame(v, canvas) {
+  if (v.readyState < 2 || !v.videoWidth) return;
+  if (rewardState.lastTime === v.currentTime) return;
+  rewardState.lastTime = v.currentTime;
+  const w = v.videoWidth / 2, h = v.videoHeight;
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  if (!rewardScratch) rewardScratch = document.createElement('canvas');
+  rewardScratch.width = w * 2; rewardScratch.height = h;
+  const sctx = rewardScratch.getContext('2d', { willReadFrequently: true });
+  sctx.drawImage(v, 0, 0, w * 2, h);
+  const src = sctx.getImageData(0, 0, w * 2, h).data;
+  const ctx = canvas.getContext('2d');
+  const out = ctx.createImageData(w, h);
+  const dst = out.data;
+  for (let y = 0, o = 0; y < h; y++) {
+    let i = y * w * 8, j = i + w * 4;
+    for (let x = 0; x < w; x++, i += 4, j += 4, o += 4) {
+      dst[o] = src[i]; dst[o + 1] = src[i + 1]; dst[o + 2] = src[i + 2];
+      const a = src[j];
+      dst[o + 3] = a < 8 ? 0 : a > 247 ? 255 : a;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+}
+
+function showRewardActions() {
+  $('#reward-subs').hidden = !$('#reward-line').textContent; // no empty box once he has finished
+  $('#reward-skip').hidden = true;
+  $('#reward-sound').hidden = true;
+  $('#reward-actions').hidden = false;
+}
+
+function closeReward(refresh = true) {
+  if (rewardState) {
+    cancelAnimationFrame(rewardState.raf);
+    if (rewardState.video) { rewardState.video.pause(); rewardState.video.onended = null; rewardState.video.onerror = null; }
+    cooldown(rewardState.item);
+  }
+  rewardState = null;
+  rewardOpen = false;
+  closeHologram();
+  $('#reward').hidden = true;
+  if (refresh) updateChrome();
+}
+
+function skipReward() {
+  if (!rewardState) return;
+  cancelAnimationFrame(rewardState.raf);
+  if (rewardState.video) rewardState.video.pause();
+  setRewardLine('');
+  showRewardActions();
 }
 
 function cooldown(item) {
   discoveryCooldown.set(item.id, Date.now() + 10000);
-}
-
-function continueHunt(item) {
-  cooldown(item);
-  openHunt();
 }
 
 function openHunt() {
@@ -2025,42 +2550,513 @@ function buildMap(target) {
 
   const map = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'map', role: 'img', 'aria-label': `Map from the agenda to ${content.sessions[target].room}` });
   // 1 m grid
-  for (let gx = Math.ceil(minX); gx <= maxX; gx++) map.append(svg('line', { x1: X(gx), y1: 0, x2: X(gx), y2: H, stroke: '#ece8f8', 'stroke-width': 1 }));
-  for (let gy = Math.ceil(minY); gy <= maxY; gy++) map.append(svg('line', { x1: 0, y1: Y(gy), x2: W, y2: Y(gy), stroke: '#ece8f8', 'stroke-width': 1 }));
+  for (let gx = Math.ceil(minX); gx <= maxX; gx++) map.append(svg('line', { x1: X(gx), y1: 0, x2: X(gx), y2: H, stroke: '#e6deff', 'stroke-width': 1 }));
+  for (let gy = Math.ceil(minY); gy <= maxY; gy++) map.append(svg('line', { x1: 0, y1: Y(gy), x2: W, y2: Y(gy), stroke: '#e6deff', 'stroke-width': 1 }));
   // wall with the poster
-  map.append(svg('line', { x1: 0, y1: Y(0), x2: W, y2: Y(0), stroke: '#2b1a66', 'stroke-width': 3 }));
-  map.append(svg('rect', { x: X(0) - 14, y: Y(0) - 3, width: 28, height: 9, fill: '#2b1a66' }));
-  const posterLabel = svg('text', { x: X(0), y: Y(0) + 24, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b6585' });
+  map.append(svg('line', { x1: 0, y1: Y(0), x2: W, y2: Y(0), stroke: '#371a69', 'stroke-width': 3 }));
+  map.append(svg('rect', { x: X(0) - 14, y: Y(0) - 3, width: 28, height: 9, fill: '#371a69' }));
+  const posterLabel = svg('text', { x: X(0), y: Y(0) + 24, 'text-anchor': 'middle', 'font-size': 12, fill: '#6e5f99' });
   posterLabel.textContent = 'Agenda (start)';
   map.append(posterLabel);
 
   // route
   const s = content.sessions[target];
   const route = `M${X(0)} ${Y(0.6)} L${X(0)} ${Y(s.ahead || 0)} L${X(s.side || 0)} ${Y(s.ahead || 0)}`;
-  map.append(svg('path', { d: route, fill: 'none', stroke: '#7551cc', 'stroke-width': 4, 'stroke-dasharray': '8 6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
-  map.append(svg('circle', { cx: X(0), cy: Y(0.6), r: 6, fill: '#7551cc' }));
+  map.append(svg('path', { d: route, fill: 'none', stroke: '#7552cc', 'stroke-width': 4, 'stroke-dasharray': '8 6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  map.append(svg('circle', { cx: X(0), cy: Y(0.6), r: 6, fill: '#7552cc' }));
 
   // rooms
   content.sessions.forEach((r, i) => {
     const on = i === target;
-    map.append(svg('circle', { cx: X(r.side || 0), cy: Y(r.ahead || 0), r: on ? 9 : 6, fill: on ? '#7551cc' : '#b9b0d6' }));
-    const label = svg('text', { x: X(r.side || 0), y: Y(r.ahead || 0) - 14, 'text-anchor': 'middle', 'font-size': on ? 14 : 12, 'font-weight': on ? 700 : 400, fill: on ? '#2b1a66' : '#6b6585' });
+    map.append(svg('circle', { cx: X(r.side || 0), cy: Y(r.ahead || 0), r: on ? 9 : 6, fill: on ? '#7552cc' : '#ad8aff' }));
+    const label = svg('text', { x: X(r.side || 0), y: Y(r.ahead || 0) - 14, 'text-anchor': 'middle', 'font-size': on ? 14 : 12, 'font-weight': on ? 700 : 400, fill: on ? '#371a69' : '#6e5f99' });
     label.textContent = r.room;
     map.append(label);
   });
   return map;
 }
 
+
+// ---------------------------------------------------------------- AR directions with QR signs
+// "Directions to the room" on a brief starts AR directions when the room is on the floor plan
+// (content.json -> navigation). Scan the nearest Youth Speak sign: its QR code says which spot it is,
+// and its four corners tell the app exactly where the sign hangs and which way it faces. That ties the
+// floor plan to the room the phone is tracking. A floating arrow then stays in front of you and points
+// the way, all the way to the door. Scanning another sign on the way corrects the position.
+// Rooms that are not on the plan keep the 2D map.
+
+const NAV_SCAN_MS = 220;        // how often the camera picture is checked for a QR code while scanning
+const NAV_RESCAN_MS = 700;      // ... and while walking (any sign you pass corrects the position)
+const NAV_CARROT_M = 2.2;       // the arrow points at the spot on the route this far ahead of you
+const NAV_ARRIVE_M = 1.3;       // "You've arrived" when this close to the door
+const NAV_OFFROUTE_M = 4;       // further than this from the route = ask to scan a sign again
+const ARROW_AHEAD_M = 1.6, ARROW_BELOW_M = 0.35;
+
+const nav = {
+  active: false, phase: 'off',  // off | scan | guide | arrived
+  sessionIndex: -1, room: '', destNode: '',
+  spot: null, transform: null, route: null, length: 0, remaining: 0, offRoute: false,
+  pending: null, lastAnchorAt: 0, arrivedAt: 0, hint: '',
+  arrow: null, label: null, labelText: '', card: null,
+};
+let qrWorker = null, qrState = 'none', qrBusy = false, qrBusySince = 0, qrLastGrab = 0, qrScratch = null, qrRequest = null, qrRequestId = 0;
+let flashText = '', flashUntil = 0;
+const spotFromLink = (() => { try { return new URLSearchParams(location.search).get('spot'); } catch { return null; } })();
+
+function flash(text, ms = 2600) {
+  flashText = text;
+  flashUntil = Date.now() + ms;
+  updateChrome();
+  setTimeout(updateChrome, ms + 50);
+}
+
+const navData = () => (content && content.navigation) || null;
+const navDestFor = (room) => { const n = navData(); return n && n.rooms ? n.rooms[room] : null; };
+
 function openDirections(index) {
   const s = content.sessions[index];
-  const distance = Math.round(Math.abs(s.ahead || 0) + Math.abs(s.side || 0));
-  const steps = el('ol', { class: 'steps' }, ...directionSteps(s).map((t) => el('li', {}, t)));
+  if (running && navDestFor(s.room)) startNavigation(index);
+  else openMapDirections(index);
+}
+
+function startNavigation(index) {
+  const s = content.sessions[index];
+  closeSheet();
+  if (agendaOpen) closeAgenda();
+  Object.assign(nav, { active: true, phase: 'scan', sessionIndex: index, room: s.room, destNode: navDestFor(s.room), spot: null, transform: null, route: null, offRoute: false, pending: null, hint: '' });
+  ensureQrWorker();
+  ensureNavObjects();
+  if (placedGroup) placedGroup.visible = false; // the agenda waits on its wall while you walk
+  updateChrome();
+}
+
+function stopNavigation() {
+  Object.assign(nav, { active: false, phase: 'off', route: null, transform: null, pending: null });
+  if (nav.arrow) nav.arrow.visible = false;
+  if (nav.label) nav.label.visible = false;
+  if (nav.card) nav.card.visible = false;
+  if (placedGroup && placed) placedGroup.visible = true;
+  closeSheet();
+  updateChrome();
+}
+
+function ensureQrWorker() {
+  if (qrWorker) return;
+  qrState = 'loading';
+  try { qrWorker = new Worker('qr-worker.js?v=16'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
+  qrWorker.onmessage = (e) => {
+    const msg = e.data;
+    qrBusy = false;
+    if (qrState !== 'ready') { qrState = 'ready'; updateChrome(); }
+    if (msg.type === 'qr' && msg.found) handleQr(msg.found, msg.id);
+    window.__lastQr = msg.found ? { text: msg.found.text, ms: msg.ms } : { text: null, ms: msg.ms };
+  };
+  qrWorker.onerror = (e) => { console.warn('QR worker error:', e.message); qrState = 'error'; updateChrome(); };
+}
+
+// The middle square of the screen (the scan frame), taken from the camera video.
+function grabQrFrame() {
+  const now = Date.now();
+  if (qrBusy && now - qrBusySince > 3000) qrBusy = false;
+  const every = nav.phase === 'scan' ? NAV_SCAN_MS : NAV_RESCAN_MS;
+  if (!qrWorker || qrBusy || now - qrLastGrab < every || nav.phase === 'arrived' || currentSheet) return;
+  const v = cameraVideo;
+  if (!v || v.readyState < 2 || !v.videoWidth || !xrCamera) return;
+  qrLastGrab = now;
+  const W = window.innerWidth, H = window.innerHeight, vw = v.videoWidth, vh = v.videoHeight;
+  const scale = Math.max(W / vw, H / vh);
+  const side = Math.min(W, H) * 0.98;           // a square as wide as the screen (more than the drawn frame, to be forgiving)
+  const sideV = side / scale;                   // ... in video pixels
+  const S = Math.max(160, Math.min(560, Math.round(sideV)));
+  if (!qrScratch) qrScratch = document.createElement('canvas');
+  qrScratch.width = qrScratch.height = S;
+  const ctx = qrScratch.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(v, (vw - sideV) / 2, (vh - sideV) / 2, sideV, sideV, 0, 0, S, S);
+  const pixels = ctx.getImageData(0, 0, S, S).data.buffer;
+  xrCamera.updateMatrixWorld();
+  qrRequest = {
+    id: ++qrRequestId, S, side, W, H,
+    world: xrCamera.matrixWorld.clone(),
+    projInv: xrCamera.projectionMatrix.clone().invert(),
+    camPos: new THREE.Vector3().setFromMatrixPosition(xrCamera.matrixWorld),
+  };
+  qrBusy = true;
+  qrBusySince = now;
+  qrWorker.postMessage({ pixels, w: S, h: S, id: qrRequest.id }, [pixels]);
+}
+
+function parseSpot(text) {
+  const t = String(text || '').trim();
+  try { const u = new URL(t); const s = u.searchParams.get('spot'); if (s) return s; } catch { /* not a link */ }
+  const m = t.match(/^YS-SPOT:(\w+)$/i);
+  return m ? m[1] : null;
+}
+
+// Solve the 3x3 homography that maps the sign's corners (metres on the sign) to where the camera sees them.
+function homography(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [u, v] = src[i], [x, y] = dst[i];
+    A.push([u, v, 1, 0, 0, 0, -u * x, -v * x]); b.push(x);
+    A.push([0, 0, 0, u, v, 1, -u * y, -v * y]); b.push(y);
+  }
+  for (let c = 0; c < 8; c++) {                 // Gaussian elimination with pivoting
+    let p = c;
+    for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    if (Math.abs(A[p][c]) < 1e-12) return null;
+    [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]];
+    for (let r = 0; r < 8; r++) {
+      if (r === c) continue;
+      const f = A[r][c] / A[c][c];
+      for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k];
+      b[r] -= f * b[c];
+    }
+  }
+  return [...b.map((v, i) => v / A[i][i]), 1];
+}
+
+// Where the sign is in the room: its centre and the direction it faces (out of the wall).
+function qrPose(req, corners, size) {
+  const h = size / 2;
+  const U = [[-h, h], [h, h], [h, -h], [-h, -h]];     // top-left, top-right, bottom-right, bottom-left
+  const Q = corners.map(([cx, cy]) => {
+    const sx = req.W / 2 - req.side / 2 + (cx / req.S) * req.side;
+    const sy = req.H / 2 - req.side / 2 + (cy / req.S) * req.side;
+    const p = new THREE.Vector3((sx / req.W) * 2 - 1, -((sy / req.H) * 2 - 1), 0.5).applyMatrix4(req.projInv);
+    return [p.x / -p.z, p.y / -p.z];
+  });
+  const Hm = homography(U, Q);
+  if (!Hm) return null;
+  const h1 = [Hm[0], Hm[3], Hm[6]], h2 = [Hm[1], Hm[4], Hm[7]], h3 = [Hm[2], Hm[5], Hm[8]];
+  let lam = 2 / (Math.hypot(...h1) + Math.hypot(...h2));
+  if (h3[2] * lam < 0) lam = -lam;
+  const r1 = h1.map((v) => v * lam), r2 = h2.map((v) => v * lam), t = h3.map((v) => v * lam);
+  const [tl, tr, br, bl] = U.map(([u, v]) => new THREE.Vector3(
+    r1[0] * u + r2[0] * v + t[0], r1[1] * u + r2[1] * v + t[1], -(r1[2] * u + r2[2] * v + t[2]),
+  ).applyMatrix4(req.world));
+  const centre = tl.clone().add(tr).add(br).add(bl).multiplyScalar(0.25);
+  const right = tr.clone().sub(tl).add(br.clone().sub(bl)).multiplyScalar(0.5);
+  const up = tl.clone().sub(bl).add(tr.clone().sub(br)).multiplyScalar(0.5);
+  const normal = new THREE.Vector3().crossVectors(right, up).normalize();
+  if (normal.dot(req.camPos.clone().sub(centre)) < 0) normal.negate();
+  const dist = centre.distanceTo(req.camPos);
+  const ratio = right.length() / Math.max(1e-6, up.length());
+  if (!(dist > 0.2 && dist < 8) || ratio < 0.6 || ratio > 1.6) return null;
+  return { centre, normal, dist };
+}
+
+function handleQr(found, id) {
+  const req = qrRequest;
+  if (!req || req.id !== id || !nav.active) return;
+  const n = navData();
+  const spotId = parseSpot(found.text);
+  const spot = spotId && n && n.spots[spotId];
+  if (!spot) { if (nav.phase === 'scan') flash('That QR code is not a Youth Speak direction sign'); return; }
+  const now = performance.now();
+  if (nav.phase === 'guide' && nav.spot === spotId && now - nav.lastAnchorAt < 20000) return; // same sign again: no need
+  const pose = qrPose(req, found.corners, (n.qrSizeCm || 12) / 100);
+  if (!pose) return;
+  window.__lastQrPose = { spot: spotId, dist: Number(pose.dist.toFixed(2)), normal: pose.normal.toArray().map((v) => Number(v.toFixed(2))) };
+  // Two matching readings in a row, so a blurry frame can't put the arrow in the wrong place.
+  const p = nav.pending;
+  if (p && p.spotId === spotId && now - p.at < 1500 && p.centre.distanceTo(pose.centre) < 0.3) {
+    anchorAt(spotId, spot, p.centre.clone().add(pose.centre).multiplyScalar(0.5), p.normal.clone().add(pose.normal).normalize());
+    nav.pending = null;
+  } else {
+    nav.pending = { spotId, at: now, centre: pose.centre, normal: pose.normal };
+  }
+}
+
+// Ties the floor plan to the room: the spot's position and facing on the plan = the sign's position and facing in the room.
+function anchorAt(spotId, spot, centre, normal) {
+  const nw = new THREE.Vector2(normal.x, normal.z);
+  if (nw.length() < 0.3) return; // the code is lying flat, not on a wall
+  nw.normalize();
+  const theta = Math.atan2(nw.y, nw.x) - Math.atan2(spot.ny, spot.nx);
+  nav.transform = { cos: Math.cos(theta), sin: Math.sin(theta), ox: centre.x, oz: centre.z, px: spot.x, py: spot.y };
+  const wasGuiding = nav.phase === 'guide';
+  nav.spot = spotId;
+  nav.lastAnchorAt = performance.now();
+  nav.route = planRoute(toPlan(xrCamera.position), nav.destNode);
+  nav.length = polylineLength(nav.route);
+  nav.phase = 'guide';
+  nav.offRoute = false;
+  flash(wasGuiding ? `Sign ${spotId}: position updated` : `Found sign ${spotId}. Follow the arrow`);
+}
+
+function toWorld(px, py) {
+  const T = nav.transform, dx = px - T.px, dy = py - T.py;
+  return { x: T.ox + dx * T.cos - dy * T.sin, z: T.oz + dx * T.sin + dy * T.cos };
+}
+function toPlan(v) {
+  const T = nav.transform, dx = v.x - T.ox, dz = v.z - T.oz;
+  return { x: T.px + dx * T.cos + dz * T.sin, y: T.py - dx * T.sin + dz * T.cos };
+}
+
+// ----- the floor plan as a small graph: corridor points joined by straight walkways
+function navNode(id) { const n = navData().nodes[id]; return { x: n.x, y: n.y }; }
+function graphPath(from, to) {
+  const n = navData(), dist = {}, prev = {}, todo = new Set(Object.keys(n.nodes));
+  for (const k of todo) dist[k] = Infinity;
+  dist[from] = 0;
+  const nbrs = (k) => n.edges.filter((e) => e[0] === k || e[1] === k).map((e) => (e[0] === k ? e[1] : e[0]));
+  while (todo.size) {
+    let u = null;
+    for (const k of todo) if (u === null || dist[k] < dist[u]) u = k;
+    if (dist[u] === Infinity) break;
+    todo.delete(u);
+    if (u === to) break;
+    for (const v of nbrs(u)) {
+      const a = navNode(u), b = navNode(v), d = dist[u] + Math.hypot(a.x - b.x, a.y - b.y);
+      if (d < dist[v]) { dist[v] = d; prev[v] = u; }
+    }
+  }
+  if (dist[to] === Infinity) return null;
+  const path = [to];
+  while (path[0] !== from) path.unshift(prev[path[0]]);
+  return { path, length: dist[to] };
+}
+function projectOnSegment(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy || 1e-9;
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2));
+  const q = { x: a.x + dx * t, y: a.y + dy * t };
+  return { q, t, d: Math.hypot(p.x - q.x, p.y - q.y) };
+}
+// From where you stand: step onto the nearest walkway, then the shortest way to the door.
+function planRoute(me, destNode) {
+  const n = navData();
+  // The corridor you are standing in = the nearest walkway (never a shortcut through a wall).
+  let near = null;
+  for (const [a, b] of n.edges) {
+    const pr = projectOnSegment(me, navNode(a), navNode(b));
+    if (!near || pr.d < near.pr.d - 1e-6) near = { a, b, pr };
+  }
+  let best = null;
+  if (near) {
+    for (const end of [near.a, near.b]) {
+      const g = graphPath(end, destNode);
+      if (!g) continue;
+      const E = navNode(end);
+      const cost = Math.hypot(near.pr.q.x - E.x, near.pr.q.y - E.y) + g.length;
+      if (!best || cost < best.cost) best = { cost, q: near.pr.q, path: g.path };
+    }
+  }
+  if (!best) return [me, navNode(destNode)];
+  const pts = [me, best.q, ...best.path.map(navNode)];
+  return pts.filter((p, i) => i === 0 || Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y) > 0.05);
+}
+function polylineLength(pts) { let L = 0; for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y); return L; }
+function projectOnPolyline(pts, p) {
+  let best = { s: 0, d: Infinity }, acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], L = Math.hypot(b.x - a.x, b.y - a.y), pr = projectOnSegment(p, a, b);
+    if (pr.d < best.d) best = { s: acc + pr.t * L, d: pr.d };
+    acc += L;
+  }
+  return best;
+}
+function pointAt(pts, s) {
+  let acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], L = Math.hypot(b.x - a.x, b.y - a.y);
+    if (acc + L >= s) { const t = L ? (s - acc) / L : 0; return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }; }
+    acc += L;
+  }
+  return pts.at(-1);
+}
+
+// ----- the floating arrow, its label and the arrival card
+function labelCanvas(text, cv = document.createElement('canvas')) {
+  cv.width = 640; cv.height = 140;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  roundRect(ctx, 6, 6, 628, 128, 64);
+  ctx.fillStyle = 'rgba(55, 26, 105, 0.92)';
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  fitText(ctx, text, 320, 74, 800, 56, 580, HEAD);
+  return cv;
+}
+
+function ensureNavObjects() {
+  if (nav.arrow) return;
+  const { scene } = window.XR8.Threejs.xrScene();
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.055, -0.2); shape.lineTo(0.055, -0.2); shape.lineTo(0.055, 0.03); shape.lineTo(0.14, 0.03);
+  shape.lineTo(0, 0.24); shape.lineTo(-0.14, 0.03); shape.lineTo(-0.055, 0.03); shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.03, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.006, bevelSegments: 2 });
+  geo.rotateX(-Math.PI / 2);   // lies flat, tip pointing forward (-z)
+  geo.translate(0, -0.025, 0);
+  const mesh = new THREE.Mesh(geo, [
+    new THREE.MeshBasicMaterial({ color: 0xffc83d, toneMapped: false, depthTest: false }),   // top: Zlatna (gold)
+    new THREE.MeshBasicMaterial({ color: 0x371a69, toneMapped: false, depthTest: false }),   // edges: Palinic purple
+  ]);
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: 0xffffff, toneMapped: false, depthTest: false }));
+  mesh.renderOrder = 10; edges.renderOrder = 11;
+  const tilt = new THREE.Group();
+  tilt.scale.setScalar(1.25);
+  tilt.add(mesh, edges);
+  const arrow = new THREE.Group();
+  arrow.add(tilt);
+  arrow.visible = false;
+  arrow.renderOrder = 6;
+  const labelTex = makeTexture(labelCanvas(''), false);
+  const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTex, depthTest: false, transparent: true, toneMapped: false }));
+  label.scale.set(0.5, 0.11, 1);
+  label.renderOrder = 12;
+  label.visible = false;
+  const card = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.48), new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, toneMapped: false }));
+  card.renderOrder = 12;
+  card.visible = false;
+  scene.add(arrow, label, card);
+  Object.assign(nav, { arrow, label, card, labelTex });
+}
+
+function setLabel(text) {
+  if (text === nav.labelText) return;
+  nav.labelText = text;
+  labelCanvas(text, nav.labelTex.image);
+  nav.labelTex.needsUpdate = true;
+}
+
+function arrive() {
+  nav.phase = 'arrived';
+  nav.arrivedAt = performance.now();
+  nav.arrow.visible = false;
+  nav.label.visible = false;
+  const s = content.sessions[nav.sessionIndex];
+  const cv = document.createElement('canvas');
+  cv.width = 900; cv.height = 600;
+  const ctx = cv.getContext('2d');
+  paintCard(ctx, 900, 600);
+  ctx.textBaseline = 'middle';
+  spacedText(ctx, "You've arrived", 80, 150, 36, YS.gold, 'left', 0.16);
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'left';
+  fitText(ctx, nav.room, 76, 280, 800, 120, 560, HEAD);
+  fitText(ctx, `${s.title}  ·  ${s.time}`, 80, 410, 700, 44, 560);
+  const tex = makeTexture(cv);
+  nav.card.material.map = tex;
+  nav.card.material.opacity = 1;
+  nav.card.material.needsUpdate = true;
+  // In front of you, at eye height, facing you.
+  const cam = xrCamera.position, fwd = new THREE.Vector3();
+  xrCamera.getWorldDirection(fwd); fwd.y = 0; fwd.normalize();
+  nav.card.position.set(cam.x + fwd.x * 1.4, cam.y - 0.05, cam.z + fwd.z * 1.4);
+  nav.card.lookAt(cam.x, cam.y - 0.05, cam.z);
+  nav.card.visible = true;
+  updateChrome();
+}
+
+const _navFwd = new THREE.Vector3(), _navTarget = new THREE.Vector3(), _navDir = new THREE.Vector3(), _navFace = new THREE.Vector3();
+const _navSide = new THREE.Vector3(), _navBack = new THREE.Vector3(), _navBasis = new THREE.Matrix4(), _navQuat = new THREE.Quaternion();
+function updateNav(dt) {
+  if (!nav.active || !nav.arrow) return;
+  if (nav.phase === 'arrived') {
+    const age = performance.now() - nav.arrivedAt;
+    nav.card.material.opacity = Math.max(0, Math.min(1, (8000 - age) / 1000));
+    if (age > 8000) stopNavigation();
+    return;
+  }
+  if (nav.phase !== 'guide') { nav.arrow.visible = false; nav.label.visible = false; return; }
+  const cam = xrCamera.position;
+  const me = toPlan(cam);
+  const { s, d } = projectOnPolyline(nav.route, me);
+  nav.remaining = Math.max(0, nav.length - s);
+  nav.offRoute = d > NAV_OFFROUTE_M;
+  if (nav.remaining < NAV_ARRIVE_M) { arrive(); return; }
+  const carrot = pointAt(nav.route, Math.min(nav.length, s + NAV_CARROT_M));
+  const cw = toWorld(carrot.x, carrot.y);
+  const dx = cw.x - cam.x, dz = cw.z - cam.z;
+  const yaw = Math.atan2(-dx, -dz);
+  xrCamera.getWorldDirection(_navFwd); _navFwd.y = 0;
+  if (_navFwd.lengthSq() < 1e-4) _navFwd.set(0, 0, -1);
+  _navFwd.normalize();
+  const t = performance.now() / 1000;
+  _navTarget.set(cam.x + _navFwd.x * ARROW_AHEAD_M, cam.y - ARROW_BELOW_M + Math.sin(t * 2.4) * 0.015, cam.z + _navFwd.z * ARROW_AHEAD_M);
+  const f = 1 - Math.exp(-dt / 120);
+  // The tip points along the route (raised a little); the arrow's face turns towards you so it never shows edge-on.
+  const dh = Math.hypot(dx, dz) || 1;
+  _navDir.set(dx / dh, 0.45, dz / dh).normalize();
+  _navFace.copy(cam).sub(_navTarget);
+  _navFace.addScaledVector(_navDir, -_navFace.dot(_navDir)).normalize();
+  _navSide.crossVectors(_navFace, _navBack.copy(_navDir).negate());
+  _navBasis.makeBasis(_navSide, _navFace, _navBack);
+  _navQuat.setFromRotationMatrix(_navBasis);
+  if (!nav.arrow.visible) { nav.arrow.position.copy(_navTarget); nav.arrow.quaternion.copy(_navQuat); }
+  nav.arrow.position.lerp(_navTarget, f);
+  nav.arrow.quaternion.slerp(_navQuat, 1 - Math.exp(-dt / 160));
+  nav.arrow.visible = true;
+  nav.label.position.set(nav.arrow.position.x, nav.arrow.position.y + 0.36, nav.arrow.position.z);
+  nav.label.visible = true;
+  const facing = Math.atan2(-_navFwd.x, -_navFwd.z);
+  let off = yaw - facing; off = Math.atan2(Math.sin(off), Math.cos(off));
+  const metres = Math.max(1, Math.round(nav.remaining));
+  setLabel(Math.abs(off) > 2.2 ? 'Turn around' : `${nav.room}  ·  ${metres} m`);
+  const hint = nav.offRoute ? 'off' : String(metres);
+  if (hint !== nav.hint) { nav.hint = hint; updateChrome(); }
+}
+
+// ----- the 2D map: the floor plan with the route, kept as a backup
+function buildPlanMap(destNode) {
+  const n = navData();
+  const pts = [...Object.values(n.nodes), ...Object.values(n.spots)];
+  const minX = Math.min(...pts.map((p) => p.x)) - 3.5, maxX = Math.max(...pts.map((p) => p.x)) + 3;
+  const minY = Math.min(...pts.map((p) => p.y)) - 2.5, maxY = Math.max(...pts.map((p) => p.y)) + 2.5;
+  const W = 340, k = W / (maxX - minX), H = Math.round((maxY - minY) * k);
+  const X = (x) => (x - minX) * k, Y = (y) => (y - minY) * k;
+  const map = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'map', role: 'img', 'aria-label': `Floor plan with the way to ${nav.room || 'the room'}` });
+  for (const [a, b] of n.edges) {
+    const A = n.nodes[a], B = n.nodes[b];
+    map.append(svg('line', { x1: X(A.x), y1: Y(A.y), x2: X(B.x), y2: Y(B.y), stroke: '#e6deff', 'stroke-width': Math.max(8, (n.corridorWidthM || 1.6) * k), 'stroke-linecap': 'round' }));
+  }
+  const route = nav.route || planRoute(n.spots[n.startSpot || 'A'], destNode);
+  map.append(svg('path', { d: 'M' + route.map((p) => `${X(p.x)} ${Y(p.y)}`).join(' L'), fill: 'none', stroke: '#7552cc', 'stroke-width': 4, 'stroke-dasharray': '8 6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  map.append(svg('circle', { cx: X(route[0].x), cy: Y(route[0].y), r: 7, fill: '#7552cc', stroke: '#fff', 'stroke-width': 2 }));
+  const here = svg('text', { x: X(route[0].x) + 10, y: Y(route[0].y) - 10, 'font-size': 12, 'font-weight': 700, fill: '#371a69' });
+  here.textContent = nav.route ? 'You' : 'Agenda';
+  map.append(here);
+  for (const [id, sp] of Object.entries(n.spots)) {
+    map.append(svg('rect', { x: X(sp.x) - 7, y: Y(sp.y) - 7, width: 14, height: 14, rx: 3, fill: '#371a69' }));
+    const t = svg('text', { x: X(sp.x), y: Y(sp.y) + 4, 'text-anchor': 'middle', 'font-size': 10, 'font-weight': 700, fill: '#fff' });
+    t.textContent = id; map.append(t);
+  }
+  for (const [room, node] of Object.entries(n.rooms)) {
+    const p = n.nodes[node], on = node === destNode;
+    map.append(svg('circle', { cx: X(p.x), cy: Y(p.y), r: on ? 9 : 6, fill: on ? '#7552cc' : '#ad8aff' }));
+    const t = svg('text', { x: X(p.x), y: Y(p.y) - 14, 'text-anchor': 'middle', 'font-size': on ? 14 : 12, 'font-weight': on ? 700 : 400, fill: on ? '#371a69' : '#6e5f99' });
+    t.textContent = room; map.append(t);
+  }
+  return map;
+}
+
+function openMapDirections(index) {
+  const s = content.sessions[index];
+  const dest = navDestFor(s.room);
+  if (!dest) {
+    const distance = Math.round(Math.abs(s.ahead || 0) + Math.abs(s.side || 0));
+    const steps = el('ol', { class: 'steps' }, ...directionSteps(s).map((t) => el('li', {}, t)));
+    openSheet('directions', index,
+      el('h2', {}, `Directions to ${s.room}`),
+      el('p', { class: 'muted' }, `${s.title}  |  ${s.time}  |  about ${distance} m`),
+      buildMap(index),
+      steps,
+      el('button', { class: 'btn primary', onclick: closeSheet }, 'Done'),
+    );
+    return;
+  }
+  const route = nav.route || planRoute(navData().spots[navData().startSpot || 'A'], dest);
+  const metres = Math.round(nav.active && nav.phase === 'guide' ? nav.remaining : polylineLength(route));
+  const buttons = nav.active
+    ? [el('button', { class: 'btn primary', onclick: closeSheet }, 'Back to the AR arrow'), el('button', { class: 'btn', onclick: stopNavigation }, 'Stop directions')]
+    : [el('button', { class: 'btn primary', onclick: () => startNavigation(index) }, 'Start AR directions'), el('button', { class: 'btn', onclick: closeSheet }, 'Done')];
   openSheet('directions', index,
     el('h2', {}, `Directions to ${s.room}`),
-    el('p', { class: 'muted' }, `${s.title}  |  ${s.time}  |  about ${distance} m`),
-    buildMap(index),
-    steps,
-    el('button', { class: 'btn primary', onclick: closeSheet }, 'Done'),
+    el('p', { class: 'muted' }, `${s.title}  |  ${s.time}  |  about ${metres} m`),
+    buildPlanMap(dest),
+    el('p', { class: 'muted' }, 'Purple squares are the Youth Speak signs with QR codes. Scan any of them for the AR arrow.'),
+    ...buttons,
   );
 }
 
@@ -2088,8 +3084,16 @@ function closeSheet() {
 function updateChrome() {
   const banner = $('#banner');
   let hint = null;
-  if (running && !currentSheet) {
-    if (scanning) {
+  const covered = Boolean(currentSheet) || rewardOpen;
+  if (running && !covered) {
+    if (flashUntil > Date.now()) {
+      hint = flashText;
+    } else if (nav.active) {
+      hint = nav.phase === 'arrived' ? `You've arrived at ${nav.room}`
+        : nav.phase === 'scan' ? (qrState === 'error' ? 'The QR reader could not load. Tap "Show map" for the map.' : 'Scan the nearest Youth Speak sign: fit its QR code in the square')
+        : nav.offRoute ? 'Lost the way? Scan the nearest Youth Speak sign'
+        : `Follow the arrow to ${nav.room}  \u00b7  ${Math.max(1, Math.round(nav.remaining))} m`;
+    } else if (scanning) {
       hint = modelState === 'loading' ? 'Loading the object detector... (a few seconds the first time)'
         : modelState === 'error' ? 'The object detector could not load. Tap "Stop scanning" and try again.'
         : 'Point the camera at the hidden object';
@@ -2116,15 +3120,17 @@ function updateChrome() {
   banner.hidden = hint === null;
   if (hint) banner.textContent = hint;
 
-  $('#bar').hidden = !running || Boolean(currentSheet);
-  $('#reticle').hidden = !running || placed || scanning || Boolean(currentSheet);
-  $('#scan-frame').hidden = !running || !scanning || Boolean(currentSheet);
-  $('#btn-place').hidden = scanning || portalOpen;
+  $('#bar').hidden = !running || covered;
+  $('#reticle').hidden = !running || placed || scanning || nav.active || covered;
+  $('#scan-frame').hidden = !running || !(scanning || (nav.active && nav.phase === 'scan')) || covered;
+  $('#btn-place').hidden = scanning || portalOpen || nav.active;
+  $('#btn-nav-map').hidden = !nav.active;
+  $('#btn-nav-stop').hidden = !nav.active;
   // PORTAL - switched off for now:
   // $('#btn-portal').hidden = !placed || scanning;
   // $('#btn-portal').textContent = portalOpen ? 'Close portal' : 'Portal';
   // $('#btn-photo').hidden = !portalOpen || scanning;
-  $('#btn-hunt').hidden = portalOpen;
+  $('#btn-hunt').hidden = portalOpen || nav.active;
   $('#btn-place').textContent = placed ? 'Move here' : 'Place here';
   $('#btn-place').disabled = !placed && !trackingReady();
   $('#btn-stop-scan').hidden = !scanning;
@@ -2150,6 +3156,16 @@ $('#btn-hunt').addEventListener('click', openHunt);
 // $('#btn-portal').addEventListener('click', togglePortal);
 // $('#btn-photo').addEventListener('click', takePhoto);
 $('#btn-stop-scan').addEventListener('click', stopScanning);
+$('#btn-nav-map').addEventListener('click', () => openMapDirections(nav.sessionIndex));
+$('#reward-skip').addEventListener('click', skipReward);
+$('#reward-sound').addEventListener('click', () => {
+  const v = rewardState && rewardState.video;
+  if (v) { v.muted = false; v.play().catch(() => {}); }
+  $('#reward-sound').hidden = true;
+});
+$('#reward-continue').addEventListener('click', () => { closeReward(); startScanning(); });
+$('#reward-list').addEventListener('click', () => { closeReward(); openHunt(); });
+$('#btn-nav-stop').addEventListener('click', stopNavigation);
 $('#app-version').textContent = APP_VERSION;
 
 loadContent()
@@ -2158,6 +3174,24 @@ loadContent()
 
 // A small hook for automated testing.
 window.__ysf = {
+  get reward() {
+    return { open: rewardOpen, line: $('#reward-line').textContent, actions: !$('#reward-actions').hidden, plus: $('#points-plus').textContent,
+      t: rewardState && rewardState.video ? Number(rewardState.video.currentTime.toFixed(1)) : null, muted: rewardState && rewardState.video ? rewardState.video.muted : null };
+  },
+  showReward(id) { showReward(content.hunt.find((h) => h.id === id)); },
+  get hologram() {
+    if (!holo) return null;
+    const r = (v) => v.toArray().map((n) => Number(n.toFixed(2)));
+    return { how: holo.how, object: r(holo.point), centre: r(holo.group.position), camera: r(xrCamera.position),
+      distance: Number(Math.hypot(holo.group.position.x - xrCamera.position.x, holo.group.position.z - xrCamera.position.z).toFixed(2)),
+      onScreen: holo.onScreen, closing: Boolean(holo.closing), pointsVisible: holo.points.visible, look: $('#reward-look').textContent };
+  },
+  lookAway(radians) { // test only: turns the hologram around the phone, as if the user turned the other way
+    if (!holo || !xrCamera) return;
+    const c = xrCamera.position, g = holo.group.position, cos = Math.cos(radians), sin = Math.sin(radians);
+    const x = g.x - c.x, z = g.z - c.z;
+    holo.centre.x = g.x = c.x + x * cos + z * sin; holo.centre.z = g.z = c.z - x * sin + z * cos;
+  },
   get state() {
     return { running, placed, tracking, ready: trackingReady(), inView, agendaOpen, logo: logo ? logo.phase : null, selectedSession,
       sheet: currentSheet, scanning, modelState, frames: renderedFrames, score: score(), found: foundMap(),
@@ -2171,6 +3205,24 @@ window.__ysf = {
   },
   togglePortal,
   takePhoto,
+  get nav() {
+    return { active: nav.active, phase: nav.phase, room: nav.room, spot: nav.spot, remaining: Number(nav.remaining.toFixed(2)), offRoute: nav.offRoute,
+      routeLen: Number((nav.length || 0).toFixed(2)), label: nav.labelText, qrState, arrowVisible: Boolean(nav.arrow && nav.arrow.visible),
+      route: nav.route ? nav.route.map((p) => [Number(p.x.toFixed(2)), Number(p.y.toFixed(2))]) : null };
+  },
+  startNavigation,
+  stopNavigation,
+  openDirections,
+  placeMeAt(x, y) { // test only: pretends the phone is at this spot of the floor plan
+    if (!nav.transform || !xrCamera) return;
+    const w = toWorld(x, y);
+    nav.transform.ox += xrCamera.position.x - w.x; nav.transform.oz += xrCamera.position.z - w.z;
+  },
+  walk(metresForward) { // test only: pretends the phone moved forward (moves the anchor the other way)
+    if (!nav.transform || !xrCamera) return;
+    const f = new THREE.Vector3(); xrCamera.getWorldDirection(f); f.y = 0; f.normalize();
+    nav.transform.ox -= f.x * metresForward; nav.transform.oz -= f.z * metresForward;
+  },
   placeHere,
   screenPointOf,
   turn(radians) { if (placedGroup) placedGroup.rotation.y += radians; }, // lets a test look at the back
