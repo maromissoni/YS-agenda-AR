@@ -6,6 +6,14 @@ An AR agenda and scavenger hunt that runs in the phone's browser (Safari on iPho
 
 **AR directions:** on a session's brief, tap **Directions to the room**, then scan the nearest Youth Speak sign (a QR code on the wall). A floating arrow stays in front of you, points the way and shows the distance ("Room 7 · 10 m") all the way to the door; then "You've arrived" with the session. Passing another sign? Scanning it corrects the position (optional). **Show map** opens the floor plan with the route as a backup. Rooms that are not on the floor plan (now Room 6 and Room 10) still get the simple map.
 
+**Tesla:** for the light bulb, Nikola Tesla appears next to it like Penkala does, talking with subtitles ("Thank you for turning on my light bulb…"). He is made from the 1890 photo and the voice recording: his jaw moves with the voice and his head moves a little (`videos/tesla.mp4`). The object detector does not know the light bulb yet: it needs 20–30 photos or a short video of the real bulb (and a few of the same spot without it) to be trained.
+
+**Mosaic stickers:** all the time, pieces of the Youth Speak mosaic (drop, leaf, quarter, half, circle, ring, square, dot) in the identity colours pop up on the floor and on the walls around you, stay a few seconds and fade. On the wall the agenda is on (once placed) and on any surface the room tracking finds. Change them in *mosaic stickers* in `app.js`: `TILE_EVERY_MS` (how often), `TILE_MAX` (how many at once), `TILE_LIFE_MS`, `TILE_SIZE_M`.
+
+**The car:** point the camera at the toy car. "You found Nevera" appears, and A cyan hologram of a car scans in on it from the ground up, turns into the real car in the toy's colours (blue, white wheels), revs, raises its wing and launches away from you across the room: the Nevera animation (`models/car.glb`, converted from the Blender/Unity version). **+100 points** pops up above it. `modelLengthM` in `content.json` sets how big it is drawn (8 cm, the size of the toy).
+
+**Live leaderboard:** each player picks a nickname the first time they open the leaderboard. Points are saved in a free Firebase database (project **YouthSpeak AR**, Cloud Firestore, collection `scores`) and the list updates by itself on every phone. The database only accepts a name and 0–2000 points per phone and nothing can be deleted from the app; to remove a player (for example after testing), open console.firebase.google.com → YouthSpeak AR → Firestore → `scores` → the entry → Delete document.
+
 **Megaphone:** point the phone at a guest. When the camera sees their hand (raise it to "take" the megaphone), the megaphone from the Youth Speak logo appears in it (white with a purple outline, like a sticker), follows the hand and points away from their face. When the guest opens their mouth and talks, the phone's microphone picks up their voice and plays it **loud through the phone's speaker** with a megaphone sound, while the logo's sound arcs and mosaic tiles burst out of the megaphone. No button needed. The first time, the phone asks for the microphone: tap **Allow**. Nothing is recorded or sent anywhere; the voice goes straight from the microphone to the speaker, and only while the guest's mouth is open.
 
 **Line around a person (switched off for now):** the patterned line that wound around a person. The code is still in `app.js`: to bring it back, remove the `//` in front of `drawBodyLine();` (marked `LINE`).
@@ -22,7 +30,7 @@ Everything is free: hosting (GitHub Pages), world tracking (8th Wall XR Engine, 
 
 1. If they are still there from older versions, delete `lib/mindar`, `markers`, `print`, `targets.mind` and `lib/three/addons` in your repository (… menu → Delete). They are no longer used.
 2. Click **Add file → Upload files**, select **everything inside this folder** (Cmd+A) and drag it in. Use Chrome so the folders upload too.
-3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v19**.
+3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v21**.
 
 The first visit downloads about 9 MB (the AR engine), so use Wi-Fi the first time.
 
@@ -65,9 +73,9 @@ Near the middle of `app.js`, in the section *the portal*:
 - iPhone: if the voice comes out quietly (from the ear speaker), update iOS; newer versions let the app keep the sound on the loudspeaker.
 - To change it, see *the megaphone* in `app.js`: `MEGA_GAIN` (how loud), `MOUTH_OPEN` / `MOUTH_CLOSE` (how open the mouth must be), `VOICE_MIN_DB` (how loud the voice must be heard), `MEGA_HAND_SCORE` / `MEGA_RAISED_SCORE` (how sure the hand finder must be), `MEGA_WIDTH_M` (size of the megaphone). The pictures are `logo/megaphone.png` and `logo/megaphone-waves.png`, cut out of `logo/logo.png`; to use another drawing, replace them and update `MEGA_PX` / `WAVES_PX` in `app.js` (where the hand holds it, where the bell is).
 
-## The pen detector
+## The object detector (pen and car)
 
-The `pen-model` folder already contains a detector trained on your two videos: the blue-capped ballpoint on the office desk, and the office without it. In a test with those videos as the camera, it ignored about 30 seconds of the room and recognised the pen about 3 seconds after it came into view.
+The `hunt-model` folder contains a detector with three classes: Nothing, Pen and Car. The pen part is trained on your two videos: the blue-capped ballpoint on the office desk, and the office without it. In a test with those videos as the camera, it ignored about 30 seconds of the room and recognised the pen about 3 seconds after it came into view. The car part is trained on your 5 photos of the toy car (shown in many zooms, angles and lights, plus the rest of those photos without the car). In a test that held back one photo at a time, it recognised the car in every held-back photo and never mistook the room or the pen for it. Five photos is not much: if it misses the car at the venue, take 20–30 more photos (or a short video) of it there and have it retrained.
 
 **What it has learned, and what not yet**
 - It only saw the pen lying on that white desk. It may miss it somewhere very different (a dark shelf, in someone's hand, in dim light).
@@ -81,7 +89,7 @@ The `pen-model` folder already contains a detector trained on your two videos: t
 
 **Other objects:** the detector has the classes **Pen** and **Nothing**. The tie, parachute and torpedo need their own videos and a retrain before they can be found.
 
-**Do it yourself instead (optional):** a model made in Google Teachable Machine (teachablemachine.withgoogle.com → Image Project → classes **Pen** and **Nothing** → Train → Export → Tensorflow.js) works too. Upload its `model.json`, `metadata.json` and `weights.bin` into `pen-model`, replacing these.
+**Do it yourself instead (optional):** a model made in Google Teachable Machine (teachablemachine.withgoogle.com → Image Project → classes **Pen** and **Nothing** → Train → Export → Tensorflow.js) works too. Upload its `model.json`, `metadata.json` and `weights.bin` into `hunt-model`, replacing these.
 
 ## Change the content (no code)
 
@@ -112,7 +120,9 @@ Sound: iPhones only allow sound after a tap. The app prepares the video on the *
 | --- | --- |
 | `index.html`, `style.css`, `app.js` | The app |
 | `content.json` | Agenda, hunt objects and settings – edit this |
-| `pen-model/` | The pen detector (trained on your videos) |
+| `hunt-model/` | The object detector: pen and car (trained on your videos and photos) |
+| `models/car.glb` | The car and its animation (Nevera) |
+| `lib/three/loaders`, `utils`, `environments` | three.js add-ons for the car (loading it, its reflections) |
 | `logo/` | The logo animations, still and the identity lockups |
 | `fonts/` | Lato, Unbounded, Raleway (with their licences) |
 | `videos/` | Hunt character videos (picture + cut-out side by side) |
@@ -134,3 +144,5 @@ The QR reader is jsQR (Apache License 2.0), included in `lib/qr` with its licenc
 The megaphone's finders are MoveNet SinglePose Lightning, MediaPipe Hands (lite) and MediaPipe Face Mesh by Google (Apache License 2.0), converted for TensorFlow.js in @vladmandic/human-models (MIT).
 
 Fonts: Lato (Łukasz Dziedzic), Unbounded (NORD ID) and Raleway (Matt McInerney, Pablo Impallari, Rodrigo Fuenzalida), all SIL Open Font License 1.1 – licences in `fonts/`.
+
+The car is the Nevera model and animation made for the YS Forum (Blender), converted with FBX2glTF and simplified with glTF-Transform (MIT).

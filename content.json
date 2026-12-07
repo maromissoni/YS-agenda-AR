@@ -1,6 +1,6 @@
 {
   "forumTitle": "YOUTH SPEAK 27’",
-  "huntModel": "pen-model/",
+  "huntModel": "hunt-model/",
   "huntConfidence": 0.9,
   "sessions": [
     {
@@ -86,6 +86,52 @@
           }
         ]
       }
+    },
+    {
+      "id": "car",
+      "name": "Nevera",
+      "modelClass": "Car",
+      "points": 100,
+      "line": "You found Nevera! Watch it go.",
+      "fact": "The Rimac Nevera, an electric hypercar built near Zagreb, goes from 0 to 100 km/h in under 2 seconds.",
+      "model": "models/car.glb",
+      "modelLengthM": 0.08,
+      "_model_help": "model: the 3D car and its animation (glTF). modelLengthM: how long the car is drawn, in metres (the toy is about 8 cm)."
+    },
+    {
+      "id": "bulb",
+      "name": "Tesla's light bulb",
+      "modelClass": "Bulb",
+      "points": 100,
+      "line": "Thank you for turning on my light bulb!",
+      "fact": "Nikola Tesla was born in Smiljan, Croatia, in July 1856.",
+      "character": {
+        "name": "Nikola Tesla",
+        "video": "videos/tesla.mp4",
+        "subtitles": [
+          {
+            "start": 0.55,
+            "end": 2.7,
+            "text": "Thank you for turning on my light bulb."
+          },
+          {
+            "start": 2.8,
+            "end": 6.3,
+            "text": "Also, did you know that I was born around midnight"
+          },
+          {
+            "start": 6.45,
+            "end": 8.6,
+            "text": "during a fierce summer thunderstorm"
+          },
+          {
+            "start": 8.7,
+            "end": 10.95,
+            "text": "in July of 1856?"
+          }
+        ]
+      },
+      "_bulb_help": "The object detector does not know the light bulb yet (class \"Bulb\"): it needs photos of the real bulb to be trained."
     },
     {
       "id": "tie",
@@ -240,5 +286,10 @@
   },
   "agendaLabel": "YouthSpeak Forum 2027",
   "slogan": "Every voice is|part of the picture.",
-  "_slogan_help": "Back of the AR agenda: first line | second line (the second line is gold). The Croatian original: Svaki glas je|dio slike."
+  "_slogan_help": "Back of the AR agenda: first line | second line (the second line is gold). The Croatian original: Svaki glas je|dio slike.",
+  "leaderboard": {
+    "projectId": "youthspeak-ar",
+    "apiKey": "AIzaSyD1DPEELGN5ObAmpKnWXQ9kzeRpY0aDJ04",
+    "_help": "Firebase project \"YouthSpeak AR\" (console.firebase.google.com). The web key is meant to be public; the database rules only let each phone save its own name and points (0-2000) and never delete. Empty both = sample players."
+  }
 }

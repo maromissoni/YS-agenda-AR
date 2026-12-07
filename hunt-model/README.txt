@@ -1,0 +1,6 @@
+Hunt detector (Teachable Machine format: model.json + weights.bin + metadata.json).
+MobileNetV2 image features (ONNX Model Zoo, Apache License 2.0) plus a part trained on:
+- videos of the pen and of the room without it,
+- 5 photos of the toy car (Blaze Runner), shown in many zooms, angles and lights,
+- parts of those photos without the car (same room, same desk).
+Classes: Nothing, Pen, Car. See README.md, "The object detector".

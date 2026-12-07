@@ -15,7 +15,7 @@ import * as THREE from 'three';
 
 window.THREE = THREE; // the XR engine's three.js module looks for THREE here
 
-const APP_VERSION = 'v19';
+const APP_VERSION = 'v21';
 
 // Size: when placed, the agenda card fills this share of the screen width (0.5 = half).
 // Larger = bigger agenda. With the brief open, card + brief together fill about twice this.
@@ -48,12 +48,14 @@ function claim(item) {
   f[item.id] = true;
   store.set('ysf_found', f);
   store.set('ysf_score', score() + item.points);
+  setTimeout(sendScore, 0); // update the live leaderboard
   return true;
 }
 
 function resetProgress() {
   store.set('ysf_found', {});
   store.set('ysf_score', 0);
+  setTimeout(sendScore, 0);
 }
 
 // ---------------------------------------------------------------- tiny DOM helper (text is always set as text, never HTML)
@@ -76,6 +78,7 @@ let content = null;
 let logo = null;          // the animated logo (see createLogo)
 let placedGroup = null;   // pinned in the room
 let xrCamera = null;
+let xrRenderer = null;
 let cameraVideo = null;   // the live camera picture (used by the pen detector)
 let renderedFrames = 0;
 
@@ -215,6 +218,8 @@ async function start() {
         updateAimLabel();
         updateCharacter3D();
         updateMegaphone(frameDt());
+        updateCar3D();
+        updateTiles();
       },
       onRender: () => {
         if (!xrCamera) return;
@@ -611,6 +616,7 @@ function buildStage() {
 
 // Called once the XR engine has made its three.js scene.
 function attachStage(scene, renderer) {
+  xrRenderer = renderer;
   stage.maxAniso = renderer && renderer.capabilities ? renderer.capabilities.getMaxAnisotropy() : 1;
   drawCard();
   drawBackCard();
@@ -1278,7 +1284,7 @@ function loadPersonFinder() {
   if (personWorker) personWorker.terminate();
   personState = 'loading';
   try {
-    personWorker = new Worker('person-worker.js?v=19');
+    personWorker = new Worker('person-worker.js?v=21');
   } catch (e) {
     console.warn('Person finder:', e);
     personState = 'error';
@@ -1883,7 +1889,7 @@ function createLogo() {
 }
 
 // ---------------------------------------------------------------- recognising the real pen
-// An image model in the Teachable Machine format (pen-model/): MobileNetV2 image features plus a small
+// An image model in the Teachable Machine format (hunt-model/): MobileNetV2 image features plus a small
 // part trained on videos of the pen and of the room without it. It runs in a background worker
 // (pen-worker.js) on the processor, so it cannot slow down or freeze the AR view. A few times a second
 // the middle of the camera picture is sent to it. Its classes are named after the hunt objects
@@ -1904,7 +1910,7 @@ const streaks = new Map();
 let scratch = null;
 
 function modelBase() {
-  const base = content.huntModel || 'pen-model/';
+  const base = content.huntModel || 'hunt-model/';
   return new URL(base.endsWith('/') ? base : `${base}/`, location.href).href;
 }
 
@@ -1920,7 +1926,7 @@ function ensureModel() {
   modelState = 'loading';
   updateChrome();
   try {
-    worker = new Worker('pen-worker.js?v=19');
+    worker = new Worker('pen-worker.js?v=21');
   } catch (e) {
     console.warn('Hunt worker:', e);
     setModelState('error');
@@ -1957,6 +1963,7 @@ function startScanning() {
   streaks.clear();
   scanning = true;
   if (modelState !== 'ready') ensureModel();
+  for (const item of content.hunt) if (item.model) loadCarModel(item.model).catch(() => {}); // ready before it is found
   updateChrome();
 }
 
@@ -2584,6 +2591,329 @@ function setMegaphoneVoice(on) {
   mic.master.gain.setTargetAtTime(MEGA_GAIN * duck, t, 0.05);
 }
 
+// ---------------------------------------------------------------- the car: a 3D model that comes to life
+// When the toy car is found, the 3D car (models/car.glb, the Nevera animation: 5 seconds) appears on it:
+// a cyan hologram scans in from the ground up (0.3-1.5 s), turns into the real car in the toy's colours
+// (1.6 s), revs and raises its wing, then launches away from you across the room (2.8-5 s).
+// The animation is made in Blender; two invisible markers inside the model steer the hologram:
+//   FX_Scan    - its height is the scan line; its size jumps when the car should turn solid.
+//   FX_Forward - a point on the ground 5 car-metres ahead (gives the ground height).
+
+const CAR_PAINT = { Paint: 0x2f8fe0, Rim: 0xe9edf2, Glass: 0x2a9aa8, Caliper: 0x111418 }; // the toy: blue, white wheels, teal glass
+const CAR_END_S = 4.95;      // the model's last frame hides the car; stop just before it
+const CAR_HOLO_COLOR = new THREE.Color(0.05, 0.9, 1.6);
+let GLTFLoaderClass = null;
+let carModelPromise = null;
+let car3d = null;
+let carLights = null;
+
+async function loadCarModel(url) {
+  if (!carModelPromise) {
+    carModelPromise = (async () => {
+      if (!GLTFLoaderClass) ({ GLTFLoader: GLTFLoaderClass } = await import('./lib/three/loaders/GLTFLoader.js'));
+      return new Promise((resolve, reject) => new GLTFLoaderClass().load(url, resolve, undefined, reject));
+    })();
+    carModelPromise.catch(() => { carModelPromise = null; });
+  }
+  return carModelPromise;
+}
+
+// Shiny paint needs something to reflect: a soft studio light made once (three.js RoomEnvironment).
+async function carEnvironment() {
+  if (carLights) return carLights;
+  const { RoomEnvironment } = await import('./lib/three/environments/RoomEnvironment.js');
+  const pmrem = new THREE.PMREMGenerator(xrRenderer);
+  const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  // (the generator is kept: freeing it deletes GPU programs the camera renderer still switches back to)
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x445566, 1.2);
+  const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+  sun.position.set(0.4, 1, 0.6);
+  carLights = { env, hemi, sun };
+  return carLights;
+}
+
+function carHologramMaterial() {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: { color: { value: CAR_HOLO_COLOR }, scanY: { value: 0 }, baseY: { value: 0 }, carScale: { value: 1 }, time: { value: 0 } },
+    vertexShader: `
+      varying vec3 vWorld; varying vec3 vNormal;
+      void main() {
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vWorld = w.xyz;
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: `
+      uniform vec3 color; uniform float scanY, baseY, carScale, time;
+      varying vec3 vWorld; varying vec3 vNormal;
+      void main() {
+        float y = vWorld.y;
+        if (y > scanY) discard;                                  // everything above the scan line is not there yet
+        float s = max(carScale, 1e-5);
+        float h = (y - baseY) / s;                               // height in car metres
+        vec3 v = normalize(cameraPosition - vWorld);
+        float fres = pow(1.0 - clamp(abs(dot(normalize(vNormal), v)), 0.0, 1.0), 2.0);
+        float lines = step(0.5, fract(h * 40.0));
+        float edge = 1.0 - clamp(((scanY - y) / s) / 0.05, 0.0, 1.0);
+        float rnd = fract(sin(floor(time * 24.0) * 12.9898) * 43758.5453);
+        float flick = 1.0 - 0.2 * step(0.93, rnd);
+        float k = (0.06 + fres * 1.1 + lines * 0.35 + edge * 7.0) * flick * 0.35;
+        gl_FragColor = vec4(color * k, 1.0);
+      }`,
+  });
+}
+
+async function showCar3D(item, newly) {
+  removeCar3D();
+  if (!xrScene || !xrCamera) return false;
+  const token = {};
+  car3d = { token, item, loading: true, start: 0, done: false, closing: 0 };
+  const { point } = objectPoint();
+  const camPos = xrCamera.position.clone();
+  let gltf, lights;
+  try {
+    [gltf, lights] = await Promise.all([loadCarModel(item.model), carEnvironment()]);
+  } catch (e) {
+    console.warn('Car model:', e);
+    if (car3d && car3d.token === token) { car3d = null; showRewardActions(); }
+    return false;
+  }
+  if (!car3d || car3d.token !== token) return false; // closed while loading
+
+  const scene = gltf.scene.clone(true); // a fresh copy each time (the animation moves its parts)
+  const clip = gltf.animations[0];
+  // real and hologram materials for every part of the car
+  const holo = carHologramMaterial();
+  const parts = [];
+  scene.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.name.startsWith('FX_')) { o.visible = false; return; }
+    const real = o.material.clone();
+    const tint = CAR_PAINT[real.name];
+    if (tint !== undefined) real.color.setHex(tint);
+    if (real.name === 'Paint') { real.metalness = 0.35; real.roughness = 0.28; }
+    if (real.name === 'Glass') { real.transparent = true; real.opacity = 0.75; real.metalness = 0.1; real.roughness = 0.05; }
+    if (real.name === 'Headlight' || real.name === 'Taillight') { real.emissive = real.color.clone(); real.emissiveIntensity = 1.5; }
+    real.envMap = lights.env;
+    real.envMapIntensity = 1.2;
+    o.material = holo;
+    o.renderOrder = 7;
+    o.frustumCulled = false; // it moves far: never let three.js hide it early
+    parts.push({ mesh: o, real });
+  });
+
+  // size: the model is a real car (about 4.7 m); draw it as long as the toy
+  scene.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  for (const { mesh } of parts) box.expandByObject(mesh); // the car only, not the invisible markers
+  const size = box.getSize(new THREE.Vector3());
+  const scale = (item.modelLengthM || 0.08) / Math.max(size.x, size.z, 1e-6);
+  const holder = new THREE.Group();
+  holder.add(scene);
+  holder.scale.setScalar(scale);
+  // on the toy, on its surface, and driving away from you (the model drives towards +X)
+  holder.position.set(point.x, point.y - box.min.y * scale, point.z);
+  const away = new THREE.Vector3(point.x - camPos.x, 0, point.z - camPos.z);
+  if (away.lengthSq() < 1e-6) { xrCamera.getWorldDirection(away); away.y = 0; }
+  holder.rotation.y = Math.atan2(-away.z, away.x);
+  xrScene.add(holder, lights.hemi, lights.sun);
+
+  const mixer = new THREE.AnimationMixer(scene);
+  const action = mixer.clipAction(clip);
+  action.setLoop(THREE.LoopOnce, 1);
+  action.clampWhenFinished = true;
+  action.play();
+
+  const points = new THREE.Sprite(new THREE.SpriteMaterial({ map: pointsTexture(newly, item.points), transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+  points.renderOrder = 8;
+  points.visible = false;
+  xrScene.add(points);
+
+  Object.assign(car3d, {
+    loading: false, holder, scene, mixer, action, holo, parts, points, scale, solid: false, minScan: Infinity,
+    scan: scene.getObjectByName('FX_Scan'), forward: scene.getObjectByName('FX_Forward'),
+    start: performance.now(), lastAt: performance.now(), base: holder.position.clone(),
+  });
+  return true;
+}
+
+const _cv = new THREE.Vector3(), _cs = new THREE.Vector3();
+function updateCar3D() {
+  const c = car3d;
+  if (!c || c.loading) return;
+  const now = performance.now();
+  const dt = Math.min(0.1, (now - c.lastAt) / 1000);
+  c.lastAt = now;
+  const t = c.frozen !== undefined ? c.frozen : Math.min(CAR_END_S, (now - c.start) / 1000);
+  c.mixer.setTime(t);
+  c.holo.uniforms.time.value = t;
+
+  // hologram -> real car when the scan marker grows
+  if (c.scan) {
+    c.scan.getWorldScale(_cs);
+    const s = Math.abs(_cs.x);
+    c.minScan = Math.min(c.minScan, s);
+    const solid = s > c.minScan * 10;
+    if (solid !== c.solid) {
+      c.solid = solid;
+      for (const p of c.parts) p.mesh.material = solid ? p.real : c.holo;
+    }
+    c.scan.getWorldPosition(_cv);
+    c.holo.uniforms.scanY.value = _cv.y;
+    c.holo.uniforms.baseY.value = c.base.y;
+    c.holo.uniforms.carScale.value = c.scale;
+  }
+
+  // "+100" above the car while it revs, then it floats up and fades
+  const p = c.points;
+  const pt = (now - c.start) - 1700;
+  if (pt > 0 && pt < 4200) {
+    p.visible = true;
+    const leave = Math.max(0, (pt - 3300) / 900);
+    p.scale.setScalar(Math.max(0.05, c.scale * 3.2) * easeOutBack(Math.min(1, pt / 600)));
+    p.position.copy(c.base).add(_cv.set(0, c.scale * 2.6 + leave * 0.1, 0));
+    p.material.opacity = 1 - leave;
+  } else {
+    p.visible = false;
+  }
+
+  // gone: show the buttons, and tidy up a moment later
+  if (t >= CAR_END_S && !c.done) {
+    c.done = true;
+    c.holder.visible = false;
+    if (rewardState && rewardState.car) showRewardActions();
+  }
+}
+
+function closeCar3D() { removeCar3D(); }
+
+function removeCar3D() {
+  const c = car3d;
+  car3d = null;
+  if (!c || c.loading) return;
+  c.mixer.stopAllAction();
+  for (const o of [c.holder, c.points]) if (o.parent) o.parent.remove(o);
+  if (carLights) { carLights.hemi.parent && carLights.hemi.parent.remove(carLights.hemi); carLights.sun.parent && carLights.sun.parent.remove(carLights.sun); }
+  c.points.material.map.dispose();
+  // the cloned materials are kept (they share GPU programs); the cloned geometry is shared with the loaded model
+}
+
+// ---------------------------------------------------------------- mosaic stickers on the floor and walls
+// All the time, pieces of the Youth Speak mosaic (drop, leaf, quarter, half, circle, ring, square, dot) in the
+// identity colours pop up on the floor and on the walls around you, stay a few seconds and fade away.
+// Floor: anywhere the camera sees the floor. Walls: the wall the agenda is on (once placed), and any other
+// surface the room tracking has found points on. Decoration only.
+
+const TILE_EVERY_MS = 900;          // a new sticker about this often ...
+const TILE_MAX = 12;                // ... with at most this many at a time
+const TILE_LIFE_MS = [3500, 6500];  // how long one stays
+const TILE_SIZE_M = [0.14, 0.32];   // how big (metres)
+const TILE_KINDS = ['drop', 'leaf', 'quarter', 'half', 'circle', 'ring', 'square', 'dot'];
+const TILE_COLOURS = [YS.astro, YS.marsh, YS.gold, YS.orange, YS.palinic, YS.astro, YS.gold];
+
+const tiles = { list: [], lastAt: 0, textures: new Map(), geo: null };
+const _tr = new THREE.Raycaster(), _tn = new THREE.Vector2(), _tp = new THREE.Plane(), _tq = new THREE.Vector3();
+
+function tileTexture(kind, colour) {
+  const key = kind + colour;
+  let t = tiles.textures.get(key);
+  if (!t) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    tile(c.getContext('2d'), kind, 8, 8, 112, colour, 0);
+    t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    tiles.textures.set(key, t);
+  }
+  return t;
+}
+
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+const between = ([a, b]) => a + Math.random() * (b - a);
+
+// A spot for a new sticker: on the floor, or on a wall, somewhere the camera is looking. null = none found.
+function tileSpot() {
+  const cam = xrCamera.position;
+  xrCamera.updateMatrixWorld();
+  xrCamera.projectionMatrixInverse.copy(xrCamera.projectionMatrix).invert();
+  const wall = Math.random() < 0.45;
+  if (wall) {
+    const sx = Math.random() * 0.8 + 0.1, sy = Math.random() * 0.6 + 0.15; // screen, 0..1 from the top left
+    _tn.set(sx * 2 - 1, -(sy * 2 - 1));
+    _tr.setFromCamera(_tn, xrCamera);
+    // the agenda's wall, if it is placed
+    if (placed && placedGroup) {
+      const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(placedGroup.quaternion);
+      _tp.setFromNormalAndCoplanarPoint(normal, placedGroup.position);
+      if (_tr.ray.intersectPlane(_tp, _tq) && _tq.distanceTo(cam) > 0.6 && _tq.distanceTo(cam) < 7 && _tq.y > 0.2 && _tq.y < 2.6) {
+        return { pos: _tq.clone().addScaledVector(normal, 0.01), normal };
+      }
+    }
+    // any other surface the tracking has points on
+    try {
+      const hits = window.XR8.XrController.hitTest(sx, sy, ['FEATURE_POINT']) || [];
+      const h = hits.map((x) => new THREE.Vector3(x.position.x, x.position.y, x.position.z))
+        .filter((p) => p.distanceTo(cam) > 0.6 && p.distanceTo(cam) < 6 && p.y > 0.3)[0];
+      if (h) {
+        const normal = new THREE.Vector3(cam.x - h.x, 0, cam.z - h.z).normalize(); // stuck flat, facing you
+        return { pos: h, normal };
+      }
+    } catch { /* no hit test: use the floor */ }
+  }
+  // the floor: a random spot in the lower part of the screen
+  for (let i = 0; i < 4; i++) {
+    _tn.set(Math.random() * 1.8 - 0.9, -(Math.random() * 0.75 + 0.1));
+    _tr.setFromCamera(_tn, xrCamera);
+    const g = floorPoint(_tr.ray.origin, _tr.ray.direction);
+    if (g && g.distanceTo(cam) > 0.7 && g.distanceTo(cam) < 6) return { pos: g.setY(0.004), normal: new THREE.Vector3(0, 1, 0) };
+  }
+  return null;
+}
+
+function spawnTile(now) {
+  const spot = tileSpot();
+  if (!spot) return;
+  if (!tiles.geo) tiles.geo = new THREE.PlaneGeometry(1, 1);
+  const m = new THREE.Mesh(tiles.geo, new THREE.MeshBasicMaterial({
+    map: tileTexture(pick(TILE_KINDS), pick(TILE_COLOURS)), transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, opacity: 0,
+  }));
+  m.renderOrder = 0;
+  m.position.copy(spot.pos);
+  m.lookAt(_tq.copy(spot.pos).add(spot.normal));  // the plane faces out of the surface
+  m.rotateZ(Math.floor(Math.random() * 4) * Math.PI / 2); // tiles turn in quarter steps, like the mosaic
+  xrScene.add(m);
+  tiles.list.push({ mesh: m, born: now, life: between(TILE_LIFE_MS), size: between(TILE_SIZE_M), spin: (Math.random() - 0.5) * 0.4 });
+}
+
+function updateTiles() {
+  if (!xrScene || !xrCamera || document.hidden) return;
+  const now = performance.now();
+  const calm = tracking === 'NORMAL' || trackingReady();
+  if (calm && now - tiles.lastAt > TILE_EVERY_MS && tiles.list.length < TILE_MAX) {
+    tiles.lastAt = now;
+    spawnTile(now);
+  }
+  for (let i = tiles.list.length - 1; i >= 0; i--) {
+    const t = tiles.list[i];
+    const age = now - t.born;
+    if (age > t.life) {
+      xrScene.remove(t.mesh);
+      t.mesh.material.dispose();
+      tiles.list.splice(i, 1);
+      continue;
+    }
+    const pop = easeOutBack(Math.min(1, age / 420));
+    const fade = Math.min(1, (t.life - age) / 500);
+    t.mesh.scale.setScalar(t.size * Math.max(0.001, pop) * (0.75 + 0.25 * fade));
+    t.mesh.material.opacity = Math.min(1, age / 200) * fade * 0.95;
+    t.mesh.rotateZ(t.spin * 0.016);
+  }
+}
+
 // ---------------------------------------------------------------- found an object: the reward
 // The object's character (for the pen: Slavoljub Penkala) appears in the room next to the object (see above)
 // and speaks, with subtitles fixed at the bottom of the screen, and the points pop up above his head.
@@ -2656,8 +2986,17 @@ function showReward(item) {
   reward.classList.add('in');
   updateChrome();
 
-  const v = characterVideo(item);
   const canvas = $('#reward-canvas');
+  if (item.model) {
+    // A 3D model with its own animation (the car): it plays in the room, the line and fact stay on screen.
+    reward.classList.add('ar');
+    canvas.hidden = true;
+    rewardState = { item, video: null, raf: 0, lastTime: -1, inRoom: true, car: true };
+    setRewardLine([item.line, item.fact].filter(Boolean).join('  '));
+    showCar3D(item, newly);
+    return;
+  }
+  const v = characterVideo(item);
   const inRoom = Boolean(v) && showCharacter3D(item, v, newly);
   reward.classList.toggle('ar', inRoom);
   canvas.hidden = !v || inRoom;
@@ -2733,6 +3072,7 @@ function closeReward(refresh = true) {
   rewardState = null;
   rewardOpen = false;
   closeCharacter3D();
+  closeCar3D();
   $('#reward').hidden = true;
   if (refresh) updateChrome();
 }
@@ -2776,21 +3116,159 @@ function openHunt() {
   );
 }
 
-function openLeaderboard() {
-  const rows = [...content.sampleLeaderboard.map((r) => ({ ...r, you: false })), { name: 'You', points: score(), you: true }];
-  rows.sort((a, b) => (b.points - a.points) || (Number(b.you) - Number(a.you)));
-  const list = el('ul', { class: 'list' });
+// ---------------------------------------------------------------- the live leaderboard (Firebase Firestore)
+// Every player picks a nickname once. Their points are saved in a free Firebase database (Cloud Firestore,
+// collection "scores", one entry per phone), and the leaderboard shows the top players from every phone,
+// refreshing every few seconds while it is open. It talks to Firestore's web address directly (REST), so no
+// extra library is needed. The project and web key are in content.json -> leaderboard; while those are empty
+// the leaderboard shows the sample players instead.
+
+const BOARD_REFRESH_MS = 6000;
+const BOARD_TOP = 25;
+const NAME_MAX = 18;
+
+const board = { timer: 0, rows: null, error: '', sending: null };
+
+const boardConfig = () => {
+  const c = content && content.leaderboard;
+  return c && c.projectId && c.apiKey ? c : null;
+};
+const boardUrl = (path) => {
+  const c = boardConfig();
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(c.projectId)}/databases/(default)/documents${path}`;
+};
+
+// One id per phone (stays on this phone), used as the player's entry in the database.
+function playerId() {
+  let id = store.get('ysf_player', '');
+  if (!id) {
+    const a = new Uint8Array(10);
+    crypto.getRandomValues(a);
+    id = Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
+    store.set('ysf_player', id);
+  }
+  return id;
+}
+const playerName = () => store.get('ysf_name', '');
+
+const cleanName = (s) => String(s || '').replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX);
+
+// Saves this phone's name and points (when a name is set). Quietly retried on the next change if offline.
+async function sendScore() {
+  const c = boardConfig();
+  const name = playerName();
+  if (!c || !name) return;
+  const fields = {
+    name: { stringValue: name },
+    points: { integerValue: String(score()) },
+    found: { integerValue: String(content.hunt.filter(isFound).length) },
+    updated: { timestampValue: new Date().toISOString() },
+  };
+  const mask = Object.keys(fields).map((f) => `updateMask.fieldPaths=${f}`).join('&');
+  board.sending = fetch(`${boardUrl(`/scores/${playerId()}`)}?${mask}&key=${encodeURIComponent(c.apiKey)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  }).then((r) => { if (!r.ok) throw new Error(`save ${r.status}`); })
+    .catch((e) => console.warn('Leaderboard:', e.message));
+  return board.sending;
+}
+
+async function fetchBoard() {
+  const c = boardConfig();
+  const r = await fetch(`${boardUrl(':runQuery')}?key=${encodeURIComponent(c.apiKey)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ structuredQuery: {
+      from: [{ collectionId: 'scores' }],
+      orderBy: [{ field: { fieldPath: 'points' }, direction: 'DESCENDING' }],
+      limit: BOARD_TOP,
+    } }),
+  });
+  if (!r.ok) throw new Error(`load ${r.status}`);
+  const me = playerId();
+  return (await r.json()).filter((x) => x.document).map((x) => ({
+    name: cleanName(x.document.fields.name && x.document.fields.name.stringValue) || 'Player',
+    points: Number(x.document.fields.points && x.document.fields.points.integerValue) || 0,
+    you: x.document.name.endsWith(`/${me}`),
+  }));
+}
+
+function boardList(rows) {
+  const list = el('ul', { class: 'list board' });
   rows.forEach((r, i) => list.append(el('li', { class: r.you ? 'you done' : '' },
-    el('span', {}, `${i + 1}.  ${r.name}`),
+    el('span', {}, `${i + 1}.  ${r.name}${r.you ? '  (you)' : ''}`),
     el('span', { class: 'pts' }, `${r.points} pts`),
   )));
+  return list;
+}
+
+function nameForm(after) {
+  const input = el('input', { type: 'text', maxlength: String(NAME_MAX), placeholder: 'Your nickname', autocomplete: 'nickname', value: playerName() });
+  input.className = 'name-input';
+  const save = async () => {
+    const n = cleanName(input.value);
+    if (!n) { input.focus(); return; }
+    store.set('ysf_name', n);
+    await sendScore();
+    after();
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+  return el('div', { class: 'name-form' }, input, el('button', { class: 'btn primary', onclick: save }, 'Save name'));
+}
+
+function stopBoardRefresh() { clearInterval(board.timer); board.timer = 0; }
+
+function openLeaderboard() {
+  stopBoardRefresh();
+  const live = boardConfig();
+  if (!live) {
+    const rows = [...content.sampleLeaderboard.map((r) => ({ ...r, you: false })), { name: playerName() || 'You', points: score(), you: true }];
+    rows.sort((a, b) => (b.points - a.points) || (Number(b.you) - Number(a.you)));
+    openSheet('leaderboard', null,
+      el('h2', {}, 'Leaderboard'),
+      el('p', { class: 'muted' }, 'Sample players: the live leaderboard is switched on in content.json (leaderboard).'),
+      boardList(rows),
+      el('button', { class: 'btn primary', onclick: openHunt }, 'Back to the hunt'),
+      el('button', { class: 'btn', onclick: closeSheet }, 'Close'));
+    return;
+  }
+  if (!playerName()) {
+    openSheet('leaderboard', null,
+      el('h2', {}, 'Live leaderboard'),
+      el('p', {}, 'Pick a nickname to join the leaderboard. Everyone at the forum can see it.'),
+      nameForm(openLeaderboard),
+      el('button', { class: 'btn', onclick: openHunt }, 'Back to the hunt'));
+    return;
+  }
+  const status = el('p', { class: 'muted' }, 'Loading…');
+  const holder = el('div', {});
+  const draw = async () => {
+    try {
+      if (board.sending) await board.sending;
+      const rows = await fetchBoard();
+      if (!currentSheet || currentSheet.kind !== 'leaderboard') return;
+      if (!rows.some((r) => r.you) && score() > 0) rows.push({ name: playerName(), points: score(), you: true });
+      holder.replaceChildren(rows.length ? boardList(rows) : el('p', {}, 'No scores yet. Be the first!'));
+      status.textContent = `Live · ${rows.length} player${rows.length === 1 ? '' : 's'} · updates by itself`;
+    } catch (e) {
+      status.textContent = 'Could not reach the leaderboard. Check the connection; it tries again by itself.';
+    }
+  };
   openSheet('leaderboard', null,
     el('h2', {}, 'Live leaderboard'),
-    el('p', { class: 'muted' }, 'Sample players for now. The live version needs a free Firebase project.'),
-    list,
+    status,
+    holder,
+    el('p', { class: 'muted small' }, `You are "${playerName()}" with ${score()} points.`),
     el('button', { class: 'btn primary', onclick: openHunt }, 'Back to the hunt'),
-    el('button', { class: 'btn', onclick: closeSheet }, 'Close'),
-  );
+    el('button', { class: 'btn', onclick: () => openSheet('leaderboard', null, el('h2', {}, 'Change your nickname'), nameForm(openLeaderboard)) }, 'Change nickname'),
+    el('button', { class: 'btn', onclick: closeSheet }, 'Close'));
+  sendScore();
+  draw();
+  board.timer = setInterval(() => {
+    if (!currentSheet || currentSheet.kind !== 'leaderboard') { stopBoardRefresh(); return; }
+    draw();
+  }, BOARD_REFRESH_MS);
 }
 
 // ---------------------------------------------------------------- directions (2D map + steps)
@@ -2914,7 +3392,7 @@ function stopNavigation() {
 function ensureQrWorker() {
   if (qrWorker) return;
   qrState = 'loading';
-  try { qrWorker = new Worker('qr-worker.js?v=19'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
+  try { qrWorker = new Worker('qr-worker.js?v=21'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
   qrWorker.onmessage = (e) => {
     const msg = e.data;
     qrBusy = false;
@@ -3455,6 +3933,21 @@ window.__ysf = {
       t: rewardState && rewardState.video ? Number(rewardState.video.currentTime.toFixed(1)) : null, muted: rewardState && rewardState.video ? rewardState.video.muted : null };
   },
   showReward(id) { showReward(content.hunt.find((h) => h.id === id)); },
+  get car() {
+    if (!car3d) return null;
+    if (car3d.loading) return { loading: true };
+    const r = (v) => v.toArray().map((n) => Number(n.toFixed(2)));
+    const p = new THREE.Vector3(); car3d.scene.getObjectByName('CAR_Root').getWorldPosition(p);
+    return { solid: car3d.solid, done: car3d.done, t: Number(((performance.now() - car3d.start) / 1000).toFixed(2)), base: r(car3d.base), carAt: r(p),
+      scale: Number(car3d.scale.toFixed(4)), points: car3d.points.visible,
+      scanY: Number(car3d.holo.uniforms.scanY.value.toFixed(3)), baseY: Number(car3d.holo.uniforms.baseY.value.toFixed(3)),
+      box: (() => { const b = new THREE.Box3(); for (const q of car3d.parts) b.expandByObject(q.mesh); return [r(b.min), r(b.max)]; })(),
+      mat: car3d.parts[0].mesh.material.type };
+  },
+  freezeCar(t) { if (car3d && !car3d.loading) car3d.frozen = t; }, // test only: hold the car animation at t seconds
+  bigCar() { content.hunt.find((h) => h.id === 'car').modelLengthM = 0.45; }, // test only: a bigger car to look at
+  get tiles() { return tiles.list.map((t) => ({ floor: Math.abs(t.mesh.position.y) < 0.01, pos: t.mesh.position.toArray().map((n) => Number(n.toFixed(2))) })); },
+  get board() { return { live: Boolean(boardConfig()), name: playerName(), id: playerId() }; },
   get character() {
     if (!char3d) return null;
     const r = (v) => v.toArray().map((n) => Number(n.toFixed(2)));
