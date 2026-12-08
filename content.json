@@ -96,7 +96,8 @@
       "fact": "The Rimac Nevera, an electric hypercar built near Zagreb, goes from 0 to 100 km/h in under 2 seconds.",
       "model": "models/car.glb",
       "modelLengthM": 0.08,
-      "_model_help": "model: the 3D car and its animation (glTF). modelLengthM: how long the car is drawn, in metres (the toy is about 8 cm)."
+      "_model_help": "model: the 3D car and its animation (glTF). modelScreen: how big it is drawn, as a part of the screen width where the toy is (0.95 = almost the full width; bigger = bigger car). modelLengthM: the smallest it may be, in metres.",
+      "modelScreen": 0.95
     },
     {
       "id": "bulb",
