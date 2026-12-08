@@ -4,7 +4,7 @@ An AR agenda and scavenger hunt that runs in the phone's browser (Safari on iPho
 
 **The flow:** point at the floor for a few seconds, then aim the dot where the wall meets the floor and tap **Place here** → the Youth Speak logo animates in, pinned in that spot in the room, and keeps looping → tap the logo → the agenda opens → tap a session for its brief and directions. Walk around it, even behind it: it stays where you put it.
 
-**AR directions:** on a session's brief, tap **Directions to the room**, then scan the nearest Youth Speak sign (a QR code on the wall). A row of glowing gold arrows appears on the floor along the whole route and pulses towards the door. It stays where it is until you scan the next sign (which redraws it from where you are); a label shows the distance ("Room 7 · 10 m"). Tilt the phone down to see the arrows. At the door: then "You've arrived" with the session. Passing another sign? Scanning it corrects the position (optional). **Show map** opens the floor plan with the route as a backup. Rooms that are not on the floor plan (now Room 6 and Room 10) still get the simple map.
+**AR directions:** on a session's brief, tap **Directions to the room**. The screen says *Look at the floor for the Youth Speak QR code*: aim the square at a **floor sheet** (A4, QR code flat on the floor) or a **wall sign** and the app finds where you are and which way you face. A row of **Astro-purple arrows** then lies on the floor along the route and pulses towards the door (a gold glow runs through them). They stay where they are until you scan the next sign, which redraws them from your new position. Only the next ~5–8 m are drawn, so any phone drift is hardly visible. If the phone loses tracking (the picture jumps), the arrows hide and ask for a new scan. Hold the phone tilted down to see them. **Show map** opens the floor plan as a backup. Rooms not on the floor plan (now Room 6 and Room 10) still get the simple map.
 
 **Tesla:** for the light bulb, Nikola Tesla appears next to it like Penkala does, talking with subtitles ("Thank you for turning on my light bulb…"). He is made from the 1890 photo and the voice recording: his jaw moves with the voice and his head moves a little (`videos/tesla.mp4`). The object detector does not know the light bulb yet: it needs 20–30 photos or a short video of the real bulb (and a few of the same spot without it) to be trained.
 
@@ -30,7 +30,7 @@ Everything is free: hosting (GitHub Pages), world tracking (8th Wall XR Engine, 
 
 1. If they are still there from older versions, delete `lib/mindar`, `markers`, `print`, `targets.mind` and `lib/three/addons` in your repository (… menu → Delete). They are no longer used.
 2. Click **Add file → Upload files**, select **everything inside this folder** (Cmd+A) and drag it in. Use Chrome so the folders upload too.
-3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v23**.
+3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v24**.
 
 The first visit downloads about 9 MB (the AR engine), so use Wi-Fi the first time.
 
@@ -57,7 +57,7 @@ Near the middle of `app.js`, in the section *the portal*:
 
 - **Print the signs:** `YouthSpeakAR_direction_signs_A5.pdf` (page 1 = where to hang them, pages 2–6 = signs A–E). Print at 100% / actual size: the QR code between the corner marks must measure exactly **10 × 10 cm** (check with a ruler). Matte paper, no glare.
 - **Hang them** flat on the wall, not tilted, with the centre of the QR code **1.4 m** above the floor, facing the way page 1 shows. The app uses the size and shape of the QR code to work out where you are standing, so size, height and facing matter.
-- Each QR code is a link like `…/YS-agenda-AR/?spot=C`. Scanned with the normal phone camera, it opens the app; inside the app it gives the floor arrows.
+- Wall signs are links like `…/YS-agenda-AR/?spot=C` (QR 10 cm, centre 1.4 m high). Floor sheets are `…/YS-agenda-AR/?spot=C&floor=1` (A4, QR 17 cm, taped flat in the middle of the corridor; the QR's top edge points the way the plan arrow shows). Print both from the PDFs. Scanned with the normal phone camera, it opens the app; inside the app it gives the floor arrows.
 - **The floor plan** is in `content.json` under `navigation`, in metres: `spots` (where each sign hangs, `nx`/`ny` = the way it faces), `nodes` (corridor points and room doors), `edges` (which points connect), `rooms` (room name → its door point). It was measured from the hand sketch (1 grid dot ≈ 1 m). **When you have real distances** (pace them: one step ≈ 0.75 m), update the numbers; the arrows become more accurate. To add a room: add its door point, connect it with an edge, and add it to `rooms` with the same name as in `sessions`.
 - If you move a sign or change `qrSizeCm` / `signHeightM`, print the signs again (ask to regenerate the PDF).
 - Limits: phone tracking drifts a little over long walks; scanning any sign on the way fixes it. Tracking is best in good light; the floor arrows need the camera to see the floor.

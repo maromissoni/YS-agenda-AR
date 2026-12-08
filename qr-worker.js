@@ -2,7 +2,7 @@
 // jsQR (Apache 2.0) finds a QR code in a picture and returns its text and its four corners.
 // The corners tell the app exactly where the sign hangs and which way it faces.
 /* global jsQR */
-importScripts('lib/qr/jsQR.js?v=23');
+importScripts('lib/qr/jsQR.js?v=24');
 
 self.onmessage = (e) => {
   const { pixels, w, h, id } = e.data;

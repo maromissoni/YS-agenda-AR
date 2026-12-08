@@ -15,7 +15,7 @@ import * as THREE from 'three';
 
 window.THREE = THREE; // the XR engine's three.js module looks for THREE here
 
-const APP_VERSION = 'v23';
+const APP_VERSION = 'v24';
 
 // Size: when placed, the agenda card fills this share of the screen width (0.5 = half).
 // Larger = bigger agenda. With the brief open, card + brief together fill about twice this.
@@ -1284,7 +1284,7 @@ function loadPersonFinder() {
   if (personWorker) personWorker.terminate();
   personState = 'loading';
   try {
-    personWorker = new Worker('person-worker.js?v=23');
+    personWorker = new Worker('person-worker.js?v=24');
   } catch (e) {
     console.warn('Person finder:', e);
     personState = 'error';
@@ -1926,7 +1926,7 @@ function ensureModel() {
   modelState = 'loading';
   updateChrome();
   try {
-    worker = new Worker('pen-worker.js?v=23');
+    worker = new Worker('pen-worker.js?v=24');
   } catch (e) {
     console.warn('Hunt worker:', e);
     setModelState('error');
@@ -3350,7 +3350,7 @@ const nav = {
   active: false, phase: 'off',  // off | scan | guide | arrived
   sessionIndex: -1, room: '', destNode: '',
   spot: null, transform: null, route: null, length: 0, remaining: 0, offRoute: false,
-  pending: null, lastAnchorAt: 0, arrivedAt: 0, hint: '',
+  pending: null, lastAnchorAt: 0, arrivedAt: 0, hint: '', lost: false, lastCam: null, floorAnchor: false,
   arrow: null, label: null, labelText: '', card: null,
   trail: null, trailItems: [], trailCount: 0, trailPts: [], trailLens: [], trailRing: null, trailBuiltAt: 0,
 };
@@ -3381,6 +3381,9 @@ function startNavigation(index) {
   Object.assign(nav, { active: true, phase: 'scan', sessionIndex: index, room: s.room, destNode: navDestFor(s.room), spot: null, transform: null, route: null, offRoute: false, pending: null, hint: '' });
   ensureQrWorker();
   ensureNavObjects();
+  if (nav.trail) nav.trail.visible = false;
+  nav.lost = false; nav.lastCam = null;
+  flash('Look at the floor for the Youth Speak QR code', 5000);
   if (placedGroup) placedGroup.visible = false; // the agenda waits on its wall while you walk
   updateChrome();
 }
@@ -3399,7 +3402,7 @@ function stopNavigation() {
 function ensureQrWorker() {
   if (qrWorker) return;
   qrState = 'loading';
-  try { qrWorker = new Worker('qr-worker.js?v=23'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
+  try { qrWorker = new Worker('qr-worker.js?v=24'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
   qrWorker.onmessage = (e) => {
     const msg = e.data;
     qrBusy = false;
@@ -3443,9 +3446,9 @@ function grabQrFrame() {
 
 function parseSpot(text) {
   const t = String(text || '').trim();
-  try { const u = new URL(t); const s = u.searchParams.get('spot'); if (s) return s; } catch { /* not a link */ }
+  try { const u = new URL(t); const s = u.searchParams.get('spot'); if (s) return { id: s, floor: u.searchParams.get('floor') === '1' }; } catch { /* not a link */ }
   const m = t.match(/^YS-SPOT:(\w+)$/i);
-  return m ? m[1] : null;
+  return m ? { id: m[1], floor: false } : null;
 }
 
 // Solve the 3x3 homography that maps the sign's corners (metres on the sign) to where the camera sees them.
@@ -3498,38 +3501,55 @@ function qrPose(req, corners, size) {
   const dist = centre.distanceTo(req.camPos);
   const ratio = right.length() / Math.max(1e-6, up.length());
   if (!(dist > 0.2 && dist < 8) || ratio < 0.6 || ratio > 1.6) return null;
-  return { centre, normal, dist };
+  const upDir = up.clone().normalize();
+  return { centre, normal, up: upDir, dist };
 }
 
 function handleQr(found, id) {
   const req = qrRequest;
   if (!req || req.id !== id || !nav.active) return;
   const n = navData();
-  const spotId = parseSpot(found.text);
+  const parsed = parseSpot(found.text);
+  const spotId = parsed && parsed.id, floor = Boolean(parsed && parsed.floor);
   const spot = spotId && n && n.spots[spotId];
   if (!spot) { if (nav.phase === 'scan') flash('That QR code is not a Youth Speak direction sign'); return; }
   const now = performance.now();
-  if (nav.phase === 'guide' && nav.spot === spotId && now - nav.lastAnchorAt < 20000) return; // same sign again: no need
-  const pose = qrPose(req, found.corners, (n.qrSizeCm || 12) / 100);
+  if (nav.phase === 'guide' && nav.spot === spotId && !nav.lost && now - nav.lastAnchorAt < 20000) return; // same sign again: no need
+  const pose = qrPose(req, found.corners, (floor ? (n.floorQrSizeCm || 17) : (n.qrSizeCm || 12)) / 100);
   if (!pose) return;
-  window.__lastQrPose = { spot: spotId, dist: Number(pose.dist.toFixed(2)), normal: pose.normal.toArray().map((v) => Number(v.toFixed(2))) };
-  // Two matching readings in a row, so a blurry frame can't put the arrow in the wrong place.
+  // A floor sheet lies flat, a wall sign stands up: a code that is the wrong way round for its kind is ignored.
+  if (floor ? Math.abs(pose.normal.y) < 0.6 : Math.abs(pose.normal.y) > 0.8) { if (nav.phase === 'scan') flash(floor ? 'Hold the phone over the floor sheet' : 'Aim at the sign on the wall'); return; }
+  window.__lastQrPose = { spot: spotId, floor, dist: Number(pose.dist.toFixed(2)), normal: pose.normal.toArray().map((v) => Number(v.toFixed(2))), up: pose.up.toArray().map((v) => Number(v.toFixed(2))) };
+  // Two matching readings in a row, so a blurry frame can't put the arrows in the wrong place.
+  const heading = floor ? pose.up : pose.normal;
   const p = nav.pending;
   if (p && p.spotId === spotId && now - p.at < 1500 && p.centre.distanceTo(pose.centre) < 0.3) {
-    anchorAt(spotId, spot, p.centre.clone().add(pose.centre).multiplyScalar(0.5), p.normal.clone().add(pose.normal).normalize());
+    anchorAt(spotId, spot, p.centre.clone().add(pose.centre).multiplyScalar(0.5), p.heading.clone().add(heading).normalize(), floor);
     nav.pending = null;
   } else {
-    nav.pending = { spotId, at: now, centre: pose.centre, normal: pose.normal };
+    nav.pending = { spotId, at: now, centre: pose.centre, heading };
   }
 }
 
 // Ties the floor plan to the room: the spot's position and facing on the plan = the sign's position and facing in the room.
-function anchorAt(spotId, spot, centre, normal) {
-  const nw = new THREE.Vector2(normal.x, normal.z);
-  if (nw.length() < 0.3) return; // the code is lying flat, not on a wall
+// A wall sign: its facing (out of the wall) = the spot's facing. A floor sheet: the way the top of the code
+// points = the spot's facing, and its place on the plan is the nearest point of the corridor.
+function floorSpotPlan(spot) {
+  let best = null;
+  for (const [a, b] of navData().edges) {
+    const pr = projectOnSegment(spot, navNode(a), navNode(b));
+    if (!best || pr.d < best.d) best = pr;
+  }
+  return best ? best.q : { x: spot.x, y: spot.y };
+}
+function anchorAt(spotId, spot, centre, heading, floor = false) {
+  const nw = new THREE.Vector2(heading.x, heading.z);
+  if (nw.length() < 0.3) return; // pointing straight up or down: no direction to use
   nw.normalize();
   const theta = Math.atan2(nw.y, nw.x) - Math.atan2(spot.ny, spot.nx);
-  nav.transform = { cos: Math.cos(theta), sin: Math.sin(theta), ox: centre.x, oz: centre.z, px: spot.x, py: spot.y };
+  const at = floor ? floorSpotPlan(spot) : { x: spot.x, y: spot.y };
+  nav.transform = { cos: Math.cos(theta), sin: Math.sin(theta), ox: centre.x, oz: centre.z, px: at.x, py: at.y };
+  nav.lost = false; nav.lastCam = null; nav.floorAnchor = floor;
   const wasGuiding = nav.phase === 'guide';
   nav.spot = spotId;
   nav.lastAnchorAt = performance.now();
@@ -3538,7 +3558,7 @@ function anchorAt(spotId, spot, centre, normal) {
   nav.phase = 'guide';
   nav.offRoute = false;
   buildTrail();
-  flash(wasGuiding ? `Sign ${spotId}: position updated` : `Found sign ${spotId}. Follow the glowing arrows on the floor`);
+  flash(wasGuiding ? `Sign ${spotId}: position updated` : `Found sign ${spotId}. Follow the purple arrows on the floor`);
 }
 
 function toWorld(px, py) {
@@ -3673,7 +3693,7 @@ function ensureNavObjects() {
   const flat = new THREE.ShapeGeometry(shape);
   flat.rotateX(-Math.PI / 2);          // flat on the floor, tip pointing forward (-z)
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.46, 48).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: 0xffc83d, transparent: true, opacity: 0, depthTest: false, toneMapped: false, side: THREE.DoubleSide }));
+    new THREE.MeshBasicMaterial({ color: 0x7552cc, transparent: true, opacity: 0, depthTest: false, toneMapped: false, side: THREE.DoubleSide }));
   ring.renderOrder = 5; ring.visible = false;
   trail.add(ring);
   scene.add(arrow, label, card, trail);
@@ -3719,10 +3739,12 @@ function arrive() {
 
 // ----- the glowing floor arrows: they lie on the floor along the whole route, pulse towards the door and
 // stay exactly where they are until you scan the next sign (which redraws them from the new position).
+const _trailPurple = new THREE.Color(0x7552cc), _trailGold = new THREE.Color(0xffc83d);
+const TRAIL_FADE_FROM_M = 5, TRAIL_FADE_TO_M = 8;
 const TRAIL_STEP_M = 0.9, TRAIL_FIRST_M = 0.8, TRAIL_MAX = 48, TRAIL_FLOOR_Y = 0.015;
 function trailItem() {
-  const fill = new THREE.Mesh(nav.trailFlat, new THREE.MeshBasicMaterial({ color: 0xffc83d, transparent: true, depthTest: false, toneMapped: false, side: THREE.DoubleSide }));
-  const edge = new THREE.Mesh(nav.trailFlat, new THREE.MeshBasicMaterial({ color: 0x371a69, transparent: true, depthTest: false, toneMapped: false, side: THREE.DoubleSide }));
+  const fill = new THREE.Mesh(nav.trailFlat, new THREE.MeshBasicMaterial({ color: 0x7552cc, transparent: true, depthTest: false, toneMapped: false, side: THREE.DoubleSide }));
+  const edge = new THREE.Mesh(nav.trailFlat, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, depthTest: false, toneMapped: false, side: THREE.DoubleSide }));
   edge.scale.setScalar(1.24); edge.position.y = -0.004;
   fill.renderOrder = 7; edge.renderOrder = 6;
   const g = new THREE.Group();
@@ -3767,9 +3789,14 @@ function updateTrail(s) {
     const passed = it.s < s - 0.7;                                                 // you walked over it: let it go
     const sc = (0.88 + 0.26 * k) * pop * (passed ? 0.01 : 1);
     it.g.scale.setScalar(Math.max(0.001, sc));
-    it.fill.material.opacity = 0.55 + 0.45 * k;
-    it.edge.material.opacity = 0.5 + 0.4 * k;
-    it.g.visible = !passed;
+    // Only the next few metres are drawn (far ones would show the phone's drift): they fade out with distance.
+    const cx = it.g.position.x - xrCamera.position.x, cz = it.g.position.z - xrCamera.position.z;
+    const far = 1 - Math.min(1, Math.max(0, (Math.hypot(cx, cz) - TRAIL_FADE_FROM_M) / (TRAIL_FADE_TO_M - TRAIL_FADE_FROM_M)));
+    // Astro purple, and a gold glow runs through it with the wave.
+    it.fill.material.color.copy(_trailPurple).lerp(_trailGold, Math.pow(k, 3));
+    it.fill.material.opacity = (0.72 + 0.28 * k) * far;
+    it.edge.material.opacity = (0.55 + 0.4 * k) * far;
+    it.g.visible = !passed && far > 0.02;
   }
   const r = (t * 0.9) % 1;
   nav.trailRing.scale.setScalar(0.7 + r * 1.5);
@@ -3788,6 +3815,18 @@ function updateNav(dt) {
   }
   if (nav.phase !== 'guide') { nav.arrow.visible = false; nav.trail.visible = false; nav.label.visible = false; return; }
   const cam = xrCamera.position;
+  // If the phone's tracking jumps or is lost, the arrows can no longer be trusted: hide them and ask for a new scan.
+  if (nav.lastCam && Math.hypot(cam.x - nav.lastCam.x, cam.z - nav.lastCam.z) > 1.2 && dt < 250) nav.lost = true;
+  nav.lastCam = nav.lastCam || new THREE.Vector3(); nav.lastCam.copy(cam);
+  if (nav.lost) {
+    nav.trail.visible = false; nav.arrow.visible = false;
+    setLabel('Scan the QR code on the floor'); nav.label.visible = true;
+    xrCamera.getWorldDirection(_navTarget);
+    _navSide.set(0, 1, 0).applyQuaternion(xrCamera.quaternion);
+    nav.label.position.copy(cam).addScaledVector(_navTarget, 1.2).addScaledVector(_navSide, -0.2);
+    const h = 'lost'; if (h !== nav.hint) { nav.hint = h; updateChrome(); }
+    return;
+  }
   const me = toPlan(cam);
   const { s, d } = projectOnPolyline(nav.route, me);
   nav.remaining = Math.max(0, nav.length - s);
@@ -3909,9 +3948,10 @@ function updateChrome() {
       hint = flashText;
     } else if (nav.active) {
       hint = nav.phase === 'arrived' ? `You've arrived at ${nav.room}`
-        : nav.phase === 'scan' ? (qrState === 'error' ? 'The QR reader could not load. Tap "Show map" for the map.' : 'Scan the nearest Youth Speak sign: fit its QR code in the square')
-        : nav.offRoute ? 'Lost the way? Scan the nearest Youth Speak sign'
-        : `Follow the glowing arrows to ${nav.room}  \u00b7  ${Math.max(1, Math.round(nav.remaining))} m`;
+        : nav.phase === 'scan' ? (qrState === 'error' ? 'The QR reader could not load. Tap "Show map" for the map.' : 'Look at the floor for the Youth Speak QR code and fit it in the square')
+        : nav.lost ? 'Lost the room: look at the floor and scan the nearest QR code again'
+        : nav.offRoute ? 'Lost the way? Look at the floor and scan the nearest QR code'
+        : `Follow the purple arrows to ${nav.room}  \u00b7  ${Math.max(1, Math.round(nav.remaining))} m`;
     } else if (scanning) {
       hint = modelState === 'loading' ? 'Loading the object detector... (a few seconds the first time)'
         : modelState === 'error' ? 'The object detector could not load. Tap "Stop scanning" and try again.'
@@ -4063,7 +4103,7 @@ window.__ysf = {
   takePhoto,
   get nav() {
     return { active: nav.active, phase: nav.phase, room: nav.room, spot: nav.spot, remaining: Number(nav.remaining.toFixed(2)), offRoute: nav.offRoute,
-      routeLen: Number((nav.length || 0).toFixed(2)), label: nav.labelText, qrState, arrowVisible: Boolean(nav.trail && nav.trail.visible && nav.trailCount), trailCount: nav.trailCount, trailShown: nav.trailItems.slice(0, nav.trailCount).filter((i) => i.g.visible).length,
+      lost: nav.lost, floor: nav.floorAnchor, routeLen: Number((nav.length || 0).toFixed(2)), label: nav.labelText, qrState, arrowVisible: Boolean(nav.trail && nav.trail.visible && nav.trailCount), trailCount: nav.trailCount, trailShown: nav.trailItems.slice(0, nav.trailCount).filter((i) => i.g.visible).length,
       route: nav.route ? nav.route.map((p) => [Number(p.x.toFixed(2)), Number(p.y.toFixed(2))]) : null };
   },
   spinNav(a) { // test only: turns the floor plan about the phone (as if the sign had hung on another wall)

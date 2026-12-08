@@ -283,7 +283,8 @@
       "Room 1": "room1Door",
       "Room 7": "room7Door",
       "Reception": "reception"
-    }
+    },
+    "floorQrSizeCm": 17
   },
   "agendaLabel": "YouthSpeak Forum 2027",
   "slogan": "Every voice is|part of the picture.",
