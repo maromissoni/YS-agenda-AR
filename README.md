@@ -4,7 +4,7 @@ An AR agenda and scavenger hunt that runs in the phone's browser (Safari on iPho
 
 **The flow:** point at the floor for a few seconds, then aim the dot where the wall meets the floor and tap **Place here** → the Youth Speak logo animates in, pinned in that spot in the room, and keeps looping → tap the logo → the agenda opens → tap a session for its brief and directions. Walk around it, even behind it: it stays where you put it.
 
-**AR directions:** on a session's brief, tap **Directions to the room**. The screen says *Look at the floor for the Youth Speak QR code*: aim the square at a **floor sheet** (A4, QR code flat on the floor) or a **wall sign** and the app finds where you are and which way you face. A row of **Astro-purple arrows** then lies on the floor along the route and pulses towards the door (a gold glow runs through them). They stay where they are until you scan the next sign, which redraws them from your new position. Only the next ~5–8 m are drawn, so any phone drift is hardly visible. If the phone loses tracking (the picture jumps), the arrows hide and ask for a new scan. Hold the phone tilted down to see them. **Show map** opens the floor plan as a backup. Rooms not on the floor plan (now Room 6 and Room 10) still get the simple map.
+**AR directions:** on a session's brief, tap **Directions to the room**. The screen says *Look at the floor for the Youth Speak QR code*: aim the square at a **floor sheet** (A4, QR code flat on the floor) or a **wall sign** and the app finds where you are and which way you face. A row of big **Astro-purple arrowheads** (just the pointed part, like the logo's arrow) then lies on the floor along the route; the **yellow tip** of each one pulses, and the pulse runs towards the door. They stay where they are until you scan the next sign, which redraws them from your new position. Only the next ~5–8 m are drawn, so any phone drift is hardly visible. If the phone loses tracking (the picture jumps), the arrows hide and ask for a new scan. Hold the phone tilted down to see them. **Show map** opens the floor plan as a backup. Rooms not on the floor plan (now Room 6 and Room 10) still get the simple map.
 
 **Tesla:** for the light bulb, Nikola Tesla appears next to it like Penkala does, talking with subtitles ("Thank you for turning on my light bulb…"). He is made from the 1890 photo and the voice recording: his jaw moves with the voice and his head moves a little (`videos/tesla.mp4`). The object detector does not know the light bulb yet: it needs 20–30 photos or a short video of the real bulb (and a few of the same spot without it) to be trained.
 
@@ -30,7 +30,7 @@ Everything is free: hosting (GitHub Pages), world tracking (8th Wall XR Engine, 
 
 1. If they are still there from older versions, delete `lib/mindar`, `markers`, `print`, `targets.mind` and `lib/three/addons` in your repository (… menu → Delete). They are no longer used.
 2. Click **Add file → Upload files**, select **everything inside this folder** (Cmd+A) and drag it in. Use Chrome so the folders upload too.
-3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v24**.
+3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v25**.
 
 The first visit downloads about 9 MB (the AR engine), so use Wi-Fi the first time.
 
@@ -146,3 +146,7 @@ The megaphone's finders are MoveNet SinglePose Lightning, MediaPipe Hands (lite)
 Fonts: Lato (Łukasz Dziedzic), Unbounded (NORD ID) and Raleway (Matt McInerney, Pablo Impallari, Rodrigo Fuenzalida), all SIL Open Font License 1.1 – licences in `fonts/`.
 
 The car is the Nevera model and animation made for the YS Forum (Blender), converted with FBX2glTF and simplified with glTF-Transform (MIT).
+
+**v25 notes**
+- **Penkala (and Tesla) now stand on the table and follow the object.** A small tracker follows the pen in the camera picture a dozen times a second; he is put where that spot meets the table, a hand's width behind the pen, with a soft shadow under him, so he stays glued to the pen when you or the pen move. He appears about as wide as the screen at that moment (big), and then keeps that size in the room.
+- **The Nevera drives the way the toy faces.** The app finds the blue toy in the camera picture, measures its long axis and tells the nose from the tail by shape (the nose is lower and narrower). Seen straight from the front or the back it can't tell, and then the car simply drives away from you. Best: look at the toy from the side or from above.

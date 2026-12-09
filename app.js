@@ -15,7 +15,7 @@ import * as THREE from 'three';
 
 window.THREE = THREE; // the XR engine's three.js module looks for THREE here
 
-const APP_VERSION = 'v24';
+const APP_VERSION = 'v25';
 
 // Size: when placed, the agenda card fills this share of the screen width (0.5 = half).
 // Larger = bigger agenda. With the brief open, card + brief together fill about twice this.
@@ -1284,7 +1284,7 @@ function loadPersonFinder() {
   if (personWorker) personWorker.terminate();
   personState = 'loading';
   try {
-    personWorker = new Worker('person-worker.js?v=24');
+    personWorker = new Worker('person-worker.js?v=25');
   } catch (e) {
     console.warn('Person finder:', e);
     personState = 'error';
@@ -1926,7 +1926,7 @@ function ensureModel() {
   modelState = 'loading';
   updateChrome();
   try {
-    worker = new Worker('pen-worker.js?v=24');
+    worker = new Worker('pen-worker.js?v=25');
   } catch (e) {
     console.warn('Hunt worker:', e);
     setModelState('error');
@@ -2032,10 +2032,9 @@ function onHuntObjectFound(item) {
 // He stays there like the agenda does: walk around, step back, he keeps his spot and turns to face you.
 // "+100" pops up above his head. A soft shadow under him keeps him on the surface.
 
-const CHAR_H = 0.62;                 // height in metres (life-size head and shoulders)
-const CHAR_MIN_M = 1.1;              // never closer than this to the phone ...
-const CHAR_MAX_M = 2.6;              // ... and never further (normally as far as needed to fit on the screen)
-const CHAR_GAP_M = 0.05;             // extra step to the side of the object
+const CHAR_WIDTH_FILL = 1.05;        // he is this wide on the screen (of the screen's width) when he appears: big ...
+const CHAR_WIDTH_M = [0.04, 3];      // ... (the room's own scale is only a guess, so this is just a safety range, in metres)
+const CHAR_BACK_M = 0.09;            // he sits this far behind the object, on the same table
 const CHAR_IN_MS = 550, CHAR_OUT_MS = 450;
 const CHAR_POINTS_AT_MS = 700, CHAR_POINTS_FOR_MS = 6500;
 
@@ -2115,26 +2114,194 @@ function pointsTexture(newly, points) {
   return t;
 }
 
+
+// ---------------------------------------------------------------- following the object on the screen
+// The detector only says "the pen is somewhere in the middle". To keep the character glued to it, a tiny tracker
+// follows a patch of the camera picture (the part with the most detail near the middle, i.e. the pen) a dozen
+// times a second, and the character is put where that patch touches the table (the ray through it meets the
+// table's height). So he follows the pen when it is moved and the phone's own wobble cannot shake him loose.
+const TRK_S = 128, TRK_T = 44, TRK_R = 22, TRK_STEP = 2, TRK_EVERY_MS = 60;
+let grabCanvas = null;
+
+// The middle square of the screen, taken from the camera video, as S x S RGBA.
+function grabSquare(S) {
+  const v = cameraVideo;
+  if (!v || v.readyState < 2 || !v.videoWidth) return null;
+  const W = window.innerWidth, H = window.innerHeight, vw = v.videoWidth, vh = v.videoHeight;
+  const scale = Math.max(W / vw, H / vh);
+  const sideV = Math.min(W, H) / scale;
+  if (!grabCanvas) grabCanvas = document.createElement('canvas');
+  grabCanvas.width = grabCanvas.height = S;
+  const ctx = grabCanvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(v, (vw - sideV) / 2, (vh - sideV) / 2, sideV, sideV, 0, 0, S, S);
+  return ctx.getImageData(0, 0, S, S).data;
+}
+// A point of that square (0..S) -> normalised screen coordinates (-1..1).
+function squareToNdc(u, v, S) {
+  const W = window.innerWidth, H = window.innerHeight, side = Math.min(W, H);
+  const sx = W / 2 - side / 2 + (u / S) * side, sy = H / 2 - side / 2 + (v / S) * side;
+  return [(sx / W) * 2 - 1, -((sy / H) * 2 - 1)];
+}
+const _pr = new THREE.Vector3();
+// Where the ray through a screen point meets the horizontal plane at height y (null if it never does).
+function rayToPlane(ndcX, ndcY, y, out = new THREE.Vector3(), maxT = 4) {
+  xrCamera.updateMatrixWorld();
+  xrCamera.projectionMatrixInverse.copy(xrCamera.projectionMatrix).invert();
+  _pr.set(ndcX, ndcY, 0.5).unproject(xrCamera).sub(xrCamera.position).normalize();
+  if (_pr.y > -0.04) return null;
+  const t = (y - xrCamera.position.y) / _pr.y;
+  if (!(t > 0.08 && t < maxT)) return null;
+  return out.copy(xrCamera.position).addScaledVector(_pr, t);
+}
+function toGray(rgba, S) {
+  const g = new Uint8Array(S * S);
+  for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+  return g;
+}
+// The patch's pixels (every TRK_STEP-th one), minus their average.
+function trkPatch(g, cx, cy) {
+  const h = TRK_T >> 1, out = [];
+  let sum = 0;
+  for (let y = -h; y < h; y += TRK_STEP) for (let x = -h; x < h; x += TRK_STEP) { const v = g[(cy + y) * TRK_S + cx + x]; out.push(v); sum += v; }
+  const m = sum / out.length;
+  return Float32Array.from(out, (v) => v - m);
+}
+function trkInit(gray) {
+  const h = (TRK_T >> 1) + 1;
+  let best = null;
+  for (let dy = -24; dy <= 24; dy += 8) for (let dx = -24; dx <= 24; dx += 8) {
+    const cx = TRK_S / 2 + dx, cy = TRK_S / 2 + dy;
+    if (cx < h || cy < h || cx > TRK_S - h || cy > TRK_S - h) continue;
+    const p = trkPatch(gray, cx, cy);
+    let v = 0; for (let i = 0; i < p.length; i++) v += p[i] * p[i];
+    const score = (v / p.length) * (1 - Math.hypot(dx, dy) / 80);   // detail, with a lean towards the middle
+    if (!best || score > best.score) best = { cx, cy, score, tpl: p };
+  }
+  return best ? { x: best.cx, y: best.cy, tpl: best.tpl, lost: 0, score: 0 } : { x: TRK_S / 2, y: TRK_S / 2, tpl: trkPatch(gray, TRK_S / 2, TRK_S / 2), lost: 0, score: 0 };
+}
+function trkStep(trk, gray) {
+  const h = (TRK_T >> 1) + 1, tpl = trk.tpl, n = tpl.length;
+  let bx = trk.x, by = trk.y, bs = Infinity;
+  const x0 = Math.max(h, trk.x - TRK_R), x1 = Math.min(TRK_S - h, trk.x + TRK_R);
+  const y0 = Math.max(h, trk.y - TRK_R), y1 = Math.min(TRK_S - h, trk.y + TRK_R);
+  const half = TRK_T >> 1;
+  for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) {
+    let sum = 0;
+    for (let y = -half; y < half; y += TRK_STEP) { const row = (cy + y) * TRK_S + cx; for (let x = -half; x < half; x += TRK_STEP) sum += gray[row + x]; }
+    const m = sum / n;
+    let sad = 0, k = 0;
+    for (let y = -half; y < half && sad < bs; y += TRK_STEP) { const row = (cy + y) * TRK_S + cx; for (let x = -half; x < half; x += TRK_STEP, k++) sad += Math.abs(gray[row + x] - m - tpl[k]); }
+    if (sad < bs) { bs = sad; bx = cx; by = cy; }
+  }
+  const score = bs / n;                       // average brightness difference per sample
+  trk.score = score;
+  if (score < 18) {                           // a good match: move there, and learn the new look a little
+    trk.x = bx; trk.y = by; trk.lost = 0;
+    if (score < 10) { const np = trkPatch(gray, bx, by); for (let i = 0; i < n; i++) tpl[i] += (np[i] - tpl[i]) * 0.12; }
+  } else {
+    trk.lost++;                               // not found: stay where he was
+  }
+  return trk;
+}
+
+// ---------------------------------------------------------------- which way the toy car faces
+// Finds the blue toy in the camera picture, its long axis, and which end is the nose. The nose is told from the
+// tail by the shape (the nose is lower and narrower, the tail is blunt and carries most of the mass). Seen
+// straight from the front or the back those clues fail; then the car just drives away from you.
+function carAxisFromRgba(rgba, S) {
+  const mask = new Uint8Array(S * S), dark = new Uint8Array(S * S);
+  for (let i = 0, j = 0; i < S * S; i++, j += 4) {
+    const r = rgba[j] / 255, g = rgba[j + 1] / 255, b = rgba[j + 2] / 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    if (mx < 0.24) { dark[i] = 1; continue; }
+    if (mx < 0.3 || d / mx < 0.38 || mx !== b) continue;      // blue is the strongest channel and it is a vivid colour
+    const h = 60 * (4 + (r - g) / d);                         // hue in degrees (blue range: about 190..250)
+    if (h >= 185 && h <= 250) mask[i] = 1;
+  }
+  // the blue blob nearest the middle (big and central wins)
+  const lab = new Int32Array(S * S);
+  let bestId = 0, bestScore = 0, id = 0;
+  const stack = [];
+  for (let i = 0; i < S * S; i++) {
+    if (!mask[i] || lab[i]) continue;
+    id++; lab[i] = id; stack.length = 0; stack.push(i);
+    let area = 0, sx = 0, sy = 0;
+    while (stack.length) {
+      const k = stack.pop(); area++; const x = k % S, y = (k / S) | 0; sx += x; sy += y;
+      if (x > 0 && mask[k - 1] && !lab[k - 1]) { lab[k - 1] = id; stack.push(k - 1); }
+      if (x < S - 1 && mask[k + 1] && !lab[k + 1]) { lab[k + 1] = id; stack.push(k + 1); }
+      if (y > 0 && mask[k - S] && !lab[k - S]) { lab[k - S] = id; stack.push(k - S); }
+      if (y < S - 1 && mask[k + S] && !lab[k + S]) { lab[k + S] = id; stack.push(k + S); }
+    }
+    const score = area / (1 + Math.hypot(sx / area - S / 2, sy / area - S / 2) / S * 3);
+    if (area > 150 && score > bestScore) { bestScore = score; bestId = id; }
+  }
+  if (!bestId) return null;
+  // the body, plus the black parts of the car (wheels, tail) right next to it
+  const R = 7, body = new Uint8Array(S * S), tmp = new Uint8Array(S * S), near = new Uint8Array(S * S);
+  for (let i = 0; i < S * S; i++) body[i] = lab[i] === bestId ? 1 : 0;
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { let m = 0; for (let k = Math.max(0, x - R); k <= Math.min(S - 1, x + R) && !m; k++) m = body[y * S + k]; tmp[y * S + x] = m; }
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { let m = 0; for (let k = Math.max(0, y - R); k <= Math.min(S - 1, y + R) && !m; k++) m = tmp[k * S + x]; near[y * S + x] = m; }
+  const px = [], py = [];
+  for (let i = 0; i < S * S; i++) if (body[i] || (dark[i] && near[i])) { px.push(i % S); py.push((i / S) | 0); }
+  const N = px.length;
+  let cx = 0, cy = 0; for (let i = 0; i < N; i++) { cx += px[i]; cy += py[i]; } cx /= N; cy /= N;
+  let sxx = 0, syy = 0, sxy = 0;
+  for (let i = 0; i < N; i++) { const dx = px[i] - cx, dy = py[i] - cy; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+  const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy), ax = [Math.cos(ang), Math.sin(ang)], nm = [-ax[1], ax[0]];
+  let lo = Infinity, hi = -Infinity, mean = 0;
+  const pr = new Float32Array(N), pp = new Float32Array(N);
+  for (let i = 0; i < N; i++) { pr[i] = (px[i] - cx) * ax[0] + (py[i] - cy) * ax[1]; pp[i] = (px[i] - cx) * nm[0] + (py[i] - cy) * nm[1]; lo = Math.min(lo, pr[i]); hi = Math.max(hi, pr[i]); mean += pr[i]; }
+  mean /= N;
+  const L = hi - lo;
+  if (L < 20) return null;
+  const thick = (a, b) => { let mn = Infinity, mx = -Infinity; for (let i = 0; i < N; i++) if (pr[i] >= a && pr[i] < b) { mn = Math.min(mn, pp[i]); mx = Math.max(mx, pp[i]); } return mx > mn ? mx - mn : 0; };
+  const tPlus = thick(hi - 0.28 * L, hi - 0.08 * L), tMinus = thick(lo + 0.08 * L, lo + 0.28 * L);
+  const skew = (mean - (lo + hi) / 2) / L;                       // > 0: the mass sits towards +axis = the tail
+  const vote = Math.max(-1, Math.min(1, -skew / 0.03)) + Math.max(-1, Math.min(1, (tMinus - tPlus) / Math.max(tMinus, tPlus, 1) / 0.15));
+  const sign = vote >= 0 ? 1 : -1;                               // which end of the axis is the nose
+  return { c: [cx, cy], ax, ext: L, noseSign: sign, conf: Math.abs(vote) / 2, skew, thick: [tPlus, tMinus], area: N, mid: [(lo + hi) / 2] };
+}
+const _hd = new THREE.Vector3(), _hn = new THREE.Vector3(), _ht = new THREE.Vector3();
+// The car's heading on the table (a unit vector along the floor towards its nose), or null.
+function carHeadingOnPlane(rgba, S, planeY) {
+  const a = carAxisFromRgba(rgba, S);
+  if (!a) return null;
+  const half = a.ext * 0.3;                                      // two points a little way from the middle of the car
+  const mid = a.mid[0];
+  const at = (t) => squareToNdc(a.c[0] + a.ax[0] * (mid + t * half), a.c[1] + a.ax[1] * (mid + t * half), S);
+  const n = at(a.noseSign), tl = at(-a.noseSign);
+  const pn = rayToPlane(n[0], n[1], planeY, _hn, 60), pt = rayToPlane(tl[0], tl[1], planeY, _ht, 60);
+  if (!pn || !pt) return { dir: null, axis: a };
+  _hd.set(pn.x - pt.x, 0, pn.z - pt.z);
+  if (_hd.length() < 1e-4) return { dir: null, axis: a };
+  _hd.normalize();
+  xrCamera.getWorldDirection(_pr); _pr.y = 0; _pr.normalize();
+  const along = _hd.dot(_pr);                                    // 1 = nose points away from you, -1 = towards you
+  const edgeOn = Math.abs(along) > 0.8 || a.conf < 0.12;        // seen from the front or the back: the clues are unreliable
+  if (edgeOn && along < 0) _hd.negate();                         // ... so it drives away from you
+  return { dir: _hd.clone(), axis: a, guessed: edgeOn, along };
+}
+
 function showCharacter3D(item, video, newly) {
   if (char3d) removeCharacter3D();
   if (!xrScene || !xrCamera || !video) return false;
   const { point, how } = objectPoint();
   const cam = xrCamera.position;
+  const planeY = point.y;                               // the table (or floor) the object stands on
 
-  // straight towards the object, at its distance (but at least 1.1 m away), then a step to the side of it
-  const flat = _hv.set(point.x - cam.x, 0, point.z - cam.z);
-  const dist = flat.length();
-  if (dist < 0.05) { xrCamera.getWorldDirection(flat); flat.y = 0; }
-  flat.normalize();
-  const right = new THREE.Vector3(-flat.z, 0, flat.x); // the phone's right, along the floor
-  const width = CHAR_H * (412 / 342);
-  // A phone held upright sees little to the sides: far enough that he fits next to the object on the screen.
-  const side = width * 0.3 + CHAR_GAP_M;
+  // Lock onto the object in the picture, and find where on the table it is.
+  const rgba = grabSquare(TRK_S);
+  const trk = rgba ? trkInit(toGray(rgba, TRK_S)) : null;
+  const pen = point.clone();
+  if (trk) { const [nx, ny] = squareToNdc(trk.x, trk.y, TRK_S); rayToPlane(nx, ny, planeY, pen); }
+
+  // as wide on the screen as fits, standing just behind the object
+  const flat0 = _hv.set(pen.x - cam.x, 0, pen.z - cam.z);
+  const dist = Math.max(0.2, flat0.length());
   const halfView = 1 / Math.max(0.2, xrCamera.projectionMatrix.elements[0]); // tan of half the sideways view
-  const d = Math.min(CHAR_MAX_M, Math.max(CHAR_MIN_M, dist, (side + width * 0.5) / (halfView * 0.97)));
-  const bottom = Math.max(point.y, cam.y - 0.95);      // on the object's surface (raised a bit if it is on the floor)
-  const centre = new THREE.Vector3(cam.x + flat.x * d, bottom + CHAR_H / 2, cam.z + flat.z * d)
-    .addScaledVector(right, side);
+  const width = Math.min(CHAR_WIDTH_M[1], Math.max(CHAR_WIDTH_M[0], CHAR_WIDTH_FILL * 2 * halfView * (dist + CHAR_BACK_M)));
+  const height = width * (342 / 412);
 
   const texture = new THREE.VideoTexture(video);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -2143,18 +2310,17 @@ function showCharacter3D(item, video, newly) {
   texture.generateMipmaps = false;
 
   const group = new THREE.Group();
-  group.position.copy(centre);
-  const bust = new THREE.Mesh(new THREE.PlaneGeometry(width, CHAR_H), characterMaterial(texture));
+  const bust = new THREE.Mesh(new THREE.PlaneGeometry(width, height), characterMaterial(texture));
   bust.renderOrder = 6;
   group.add(bust);
   xrScene.add(group);
 
+  // a soft shadow right under him, so he stands on the table
   const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(width * 0.85, width * 0.4),
+    new THREE.PlaneGeometry(width * 1.05, width * 0.36),
     new THREE.MeshBasicMaterial({ map: shadowTexture(), transparent: true, depthWrite: false, opacity: 0, toneMapped: false }),
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.set(centre.x, bottom + 0.003, centre.z);
   shadow.renderOrder = 5;
   xrScene.add(shadow);
 
@@ -2163,9 +2329,30 @@ function showCharacter3D(item, video, newly) {
   points.visible = false;
   xrScene.add(points);
 
-  char3d = { item, video, texture, group, bust, shadow, points, point, how, centre,
-    start: performance.now(), closing: 0, onScreen: false };
+  char3d = { item, video, texture, group, bust, shadow, points, point, how, planeY, width, height, trk, trkAt: 0,
+    pen, penSmooth: pen.clone(), yaw: null, centre: new THREE.Vector3(pen.x, planeY + height / 2, pen.z),
+    start: performance.now(), lastAt: performance.now(), closing: 0, onScreen: false };
+  placeCharacter(char3d, 1);
   return true;
+}
+
+// Puts him just behind the object (seen from the phone), his bottom edge on the table, facing the phone.
+const _cd = new THREE.Vector3();
+function placeCharacter(c, k) {
+  const cam = xrCamera.position;
+  c.penSmooth.lerp(c.pen, k);
+  _cd.set(c.penSmooth.x - cam.x, 0, c.penSmooth.z - cam.z);
+  const len = _cd.length() || 1;
+  _cd.multiplyScalar(1 / len);
+  const x = c.penSmooth.x + _cd.x * CHAR_BACK_M, z = c.penSmooth.z + _cd.z * CHAR_BACK_M;
+  const want = Math.atan2(cam.x - x, cam.z - z);
+  if (c.yaw === null) c.yaw = want;
+  else { let d = want - c.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); c.yaw += d * Math.min(1, k * 1.2); }
+  c.centre.set(x, c.planeY + c.height / 2, z);
+  c.group.rotation.y = c.yaw;
+  c.shadow.position.set(x - _cd.x * 0.01, c.planeY + 0.003, z - _cd.z * 0.01);
+  c.shadow.rotation.z = -c.yaw;
+  c.point.copy(c.penSmooth);
 }
 
 function updateCharacter3D() {
@@ -2178,15 +2365,26 @@ function updateCharacter3D() {
     fade = 1 - Math.min(1, (now - char3d.closing) / CHAR_OUT_MS);
     if (fade <= 0) { removeCharacter3D(); return; }
   }
-  const rise = (1 - easeOutCubic(Math.min(1, t / CHAR_IN_MS))) * 0.06; // he rises a little as he fades in
+  const rise = (1 - easeOutCubic(Math.min(1, t / CHAR_IN_MS))) * 0.04; // he rises a little as he fades in
   char3d.bust.material.uniforms.opacity.value = fade;
-  char3d.shadow.material.opacity = fade;
+  char3d.shadow.material.opacity = fade * 0.9;
 
-  // he turns to face you
-  const cam = xrCamera.position;
+  // follow the object: the tracker (a dozen times a second) says where it is in the picture
+  const dtf = Math.min(0.1, (now - char3d.lastAt) / 1000); char3d.lastAt = now;
+  if (char3d.trk && now - char3d.trkAt > TRK_EVERY_MS) {
+    char3d.trkAt = now;
+    const rgba = grabSquare(TRK_S);
+    if (rgba) {
+      trkStep(char3d.trk, toGray(rgba, TRK_S));
+      if (char3d.trk.lost === 0) {
+        const [nx, ny] = squareToNdc(char3d.trk.x, char3d.trk.y, TRK_S);
+        rayToPlane(nx, ny, char3d.planeY, char3d.pen);
+      }
+    }
+  }
+  placeCharacter(char3d, 1 - Math.exp(-dtf / 0.07));
   const g = char3d.group;
-  g.position.y = char3d.centre.y - rise;
-  g.rotation.y = Math.atan2(cam.x - g.position.x, cam.z - g.position.z);
+  g.position.set(char3d.centre.x, char3d.centre.y - rise, char3d.centre.z);
 
   // "+100" pops up above his head, bobs, then floats up and fades
   const pt = t - CHAR_POINTS_AT_MS;
@@ -2195,8 +2393,9 @@ function updateCharacter3D() {
     p.visible = true;
     const popIn = easeOutBack(Math.min(1, pt / 650));
     const leave = Math.max(0, (pt - CHAR_POINTS_FOR_MS) / 900);
-    p.scale.setScalar(0.27 * popIn);
-    p.position.set(g.position.x, g.position.y + CHAR_H / 2 + 0.2 + Math.sin(secs * 2) * 0.015 + leave * 0.25, g.position.z);
+    const k = Math.max(0.5, char3d.height / 0.62);
+    p.scale.setScalar(0.27 * k * popIn);
+    p.position.set(g.position.x, g.position.y + char3d.height / 2 + 0.2 * k + Math.sin(secs * 2) * 0.012 + leave * 0.2, g.position.z);
     p.material.opacity = (1 - leave) * fade;
   } else {
     p.visible = false;
@@ -2676,6 +2875,9 @@ async function showCar3D(item, newly) {
   car3d = { token, item, loading: true, start: 0, done: false, closing: 0 };
   const { point } = objectPoint();
   const camPos = xrCamera.position.clone();
+  // which way the toy faces, from the camera picture right now (before the model has even loaded)
+  let heading = null;
+  try { const shot = grabSquare(256); if (shot) heading = carHeadingOnPlane(shot, 256, point.y); } catch (e) { console.warn('Car heading:', e); }
   let gltf, lights;
   try {
     [gltf, lights] = await Promise.all([loadCarModel(item.model), carEnvironment()]);
@@ -2724,7 +2926,9 @@ async function showCar3D(item, newly) {
   holder.position.set(point.x, point.y - box.min.y * scale, point.z);
   const away = new THREE.Vector3(point.x - camPos.x, 0, point.z - camPos.z);
   if (away.lengthSq() < 1e-6) { xrCamera.getWorldDirection(away); away.y = 0; }
-  holder.rotation.y = Math.atan2(-away.z, away.x);
+  if (heading && heading.dir) { away.copy(heading.dir); window.__carHeading = { dir: heading.dir.toArray().map((n) => Number(n.toFixed(2))), guessed: heading.guessed, along: Number(heading.along.toFixed(2)), conf: Number(heading.axis.conf.toFixed(2)) }; }
+  else window.__carHeading = { dir: null };
+  holder.rotation.y = Math.atan2(-away.z, away.x);   // drives the way the toy faces (or away from you if that can't be told)
   xrScene.add(holder, lights.hemi, lights.sun);
 
   const mixer = new THREE.AnimationMixer(scene);
@@ -3402,7 +3606,7 @@ function stopNavigation() {
 function ensureQrWorker() {
   if (qrWorker) return;
   qrState = 'loading';
-  try { qrWorker = new Worker('qr-worker.js?v=24'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
+  try { qrWorker = new Worker('qr-worker.js?v=25'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
   qrWorker.onmessage = (e) => {
     const msg = e.data;
     qrBusy = false;
@@ -3690,14 +3894,23 @@ function ensureNavObjects() {
   // The glowing arrows lying on the floor along the route (built by buildTrail when a sign is scanned).
   const trail = new THREE.Group();
   trail.visible = false;
-  const flat = new THREE.ShapeGeometry(shape);
+  // Just the pointed head of an arrow (a chevron, like the arrow in the logo): purple, with a yellow tip.
+  const head = new THREE.Shape();
+  head.moveTo(0, 0.28); head.lineTo(0.36, -0.08); head.lineTo(0.36, -0.26); head.lineTo(0, 0.06);
+  head.lineTo(-0.36, -0.26); head.lineTo(-0.36, -0.08); head.closePath();
+  const tipShape = new THREE.Shape();
+  tipShape.moveTo(0, 0.28); tipShape.lineTo(0.28, 0); tipShape.lineTo(0.0675, 0); tipShape.lineTo(0, 0.06);
+  tipShape.lineTo(-0.0675, 0); tipShape.lineTo(-0.28, 0); tipShape.closePath();
+  const flat = new THREE.ShapeGeometry(head);
   flat.rotateX(-Math.PI / 2);          // flat on the floor, tip pointing forward (-z)
+  const flatTip = new THREE.ShapeGeometry(tipShape);
+  flatTip.rotateX(-Math.PI / 2);
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.46, 48).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ color: 0x7552cc, transparent: true, opacity: 0, depthTest: false, toneMapped: false, side: THREE.DoubleSide }));
   ring.renderOrder = 5; ring.visible = false;
   trail.add(ring);
   scene.add(arrow, label, card, trail);
-  Object.assign(nav, { arrow, label, card, labelTex, trail, trailFlat: flat, trailRing: ring });
+  Object.assign(nav, { arrow, label, card, labelTex, trail, trailFlat: flat, trailTip: flatTip, trailRing: ring });
 }
 
 function setLabel(text) {
@@ -3741,16 +3954,19 @@ function arrive() {
 // stay exactly where they are until you scan the next sign (which redraws them from the new position).
 const _trailPurple = new THREE.Color(0x7552cc), _trailGold = new THREE.Color(0xffc83d);
 const TRAIL_FADE_FROM_M = 5, TRAIL_FADE_TO_M = 8;
-const TRAIL_STEP_M = 0.9, TRAIL_FIRST_M = 0.8, TRAIL_MAX = 48, TRAIL_FLOOR_Y = 0.015;
+const TRAIL_STEP_M = 1.1, TRAIL_FIRST_M = 0.9, TRAIL_MAX = 48, TRAIL_FLOOR_Y = 0.015;
 function trailItem() {
-  const fill = new THREE.Mesh(nav.trailFlat, new THREE.MeshBasicMaterial({ color: 0x7552cc, transparent: true, depthTest: false, toneMapped: false, side: THREE.DoubleSide }));
-  const edge = new THREE.Mesh(nav.trailFlat, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, depthTest: false, toneMapped: false, side: THREE.DoubleSide }));
-  edge.scale.setScalar(1.24); edge.position.y = -0.004;
-  fill.renderOrder = 7; edge.renderOrder = 6;
+  const mat = (color) => new THREE.MeshBasicMaterial({ color, transparent: true, depthTest: false, toneMapped: false, side: THREE.DoubleSide });
+  const body = new THREE.Mesh(nav.trailFlat, mat(0x7552cc));     // Astro purple
+  const tip = new THREE.Mesh(nav.trailTip, mat(0xffc83d));       // Zlatna yellow, the part that pulses
+  const edge = new THREE.Mesh(nav.trailFlat, mat(0xffffff));
+  edge.scale.setScalar(1.14); edge.position.y = -0.004;
+  tip.position.y = 0.004;
+  edge.renderOrder = 6; body.renderOrder = 7; tip.renderOrder = 8;
   const g = new THREE.Group();
-  g.add(edge, fill);
+  g.add(edge, body, tip);
   nav.trail.add(g);
-  return { g, fill, edge };
+  return { g, fill: body, tip, edge };
 }
 function buildTrail() {
   if (!nav.trail || !nav.route || !nav.transform) return;
@@ -3787,15 +4003,16 @@ function updateTrail(s) {
     const k = 0.5 + 0.5 * Math.sin((t * 1.5 - i * 0.16) * Math.PI * 2);
     const pop = easeOutBack(Math.min(1, Math.max(0, born * 1.6 - i * 0.03)));     // they unfold one after another
     const passed = it.s < s - 0.7;                                                 // you walked over it: let it go
-    const sc = (0.88 + 0.26 * k) * pop * (passed ? 0.01 : 1);
+    const sc = (0.95 + 0.1 * k) * 1.25 * pop * (passed ? 0.01 : 1);
     it.g.scale.setScalar(Math.max(0.001, sc));
     // Only the next few metres are drawn (far ones would show the phone's drift): they fade out with distance.
     const cx = it.g.position.x - xrCamera.position.x, cz = it.g.position.z - xrCamera.position.z;
     const far = 1 - Math.min(1, Math.max(0, (Math.hypot(cx, cz) - TRAIL_FADE_FROM_M) / (TRAIL_FADE_TO_M - TRAIL_FADE_FROM_M)));
-    // Astro purple, and a gold glow runs through it with the wave.
-    it.fill.material.color.copy(_trailPurple).lerp(_trailGold, Math.pow(k, 3));
-    it.fill.material.opacity = (0.72 + 0.28 * k) * far;
-    it.edge.material.opacity = (0.55 + 0.4 * k) * far;
+    // Astro purple arrowhead; its yellow tip pulses, and the pulse runs along the row towards the door.
+    it.fill.material.opacity = 0.92 * far;
+    it.edge.material.opacity = 0.7 * far;
+    it.tip.material.opacity = (0.3 + 0.7 * k) * far;
+    it.tip.scale.setScalar(0.96 + 0.1 * k);
     it.g.visible = !passed && far > 0.02;
   }
   const r = (t * 0.9) % 1;
@@ -4086,7 +4303,9 @@ window.__ysf = {
     if (!char3d || !xrCamera) return;
     const c = xrCamera.position, g = char3d.group.position, cos = Math.cos(radians), sin = Math.sin(radians);
     const x = g.x - c.x, z = g.z - c.z;
-    char3d.centre.x = g.x = c.x + x * cos + z * sin; char3d.centre.z = g.z = c.z - x * sin + z * cos;
+    const px = char3d.pen.x - c.x, pz = char3d.pen.z - c.z;
+    char3d.pen.x = char3d.penSmooth.x = c.x + px * cos + pz * sin; char3d.pen.z = char3d.penSmooth.z = c.z - px * sin + pz * cos;
+    placeCharacter(char3d, 1);
   },
   get state() {
     return { running, placed, tracking, ready: trackingReady(), inView, agendaOpen, logo: logo ? logo.phase : null, selectedSession,
@@ -4112,6 +4331,21 @@ window.__ysf = {
     T.ox = c.x + dx * cs - dz * sn; T.oz = c.z + dx * sn + dz * cs;
     const th = Math.atan2(T.sin, T.cos) + a; T.cos = Math.cos(th); T.sin = Math.sin(th);
     nav.route = planRoute(toPlan(xrCamera.position), nav.destNode); nav.length = polylineLength(nav.route); buildTrail();
+  },
+  async analyseCar(url, box) { // test only: the toy's long axis and nose in a photo (box = [x0, y0, x1, y1] in pixels)
+    const img = new Image(); img.src = url; await img.decode();
+    const S = 256, cv = document.createElement('canvas'); cv.width = cv.height = S;
+    const [x0, y0, x1, y1] = box, side = Math.max(x1 - x0, y1 - y0) * 1.6, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    cv.getContext('2d').drawImage(img, cx - side / 2, cy - side / 2, side, side, 0, 0, S, S);
+    const a = carAxisFromRgba(cv.getContext('2d').getImageData(0, 0, S, S).data, S);
+    return a && { nose: [Number((a.ax[0] * a.noseSign).toFixed(2)), Number((a.ax[1] * a.noseSign).toFixed(2))], conf: Number(a.conf.toFixed(2)), skew: Number(a.skew.toFixed(3)), thick: a.thick, area: a.area };
+  },
+  charScreen() { // test only: where the character (and the tracked patch) are on the screen
+    if (!char3d) return null;
+    const v = char3d.group.position.clone().project(xrCamera), b = char3d.group.position.clone().setY(char3d.planeY).project(xrCamera);
+    const px = (n) => Math.round((n + 1) / 2 * innerWidth), py = (n) => Math.round((1 - n) / 2 * innerHeight);
+    const wPx = Math.round(char3d.width / (2 * (1 / xrCamera.projectionMatrix.elements[0]) * Math.hypot(char3d.group.position.x - xrCamera.position.x, char3d.group.position.z - xrCamera.position.z)) * innerWidth);
+    return { centre: [px(v.x), py(v.y)], base: [px(b.x), py(b.y)], widthPx: wPx, widthM: Number(char3d.width.toFixed(2)), trkScreen: char3d.trk && [Math.round(char3d.trk.x / TRK_S * Math.min(innerWidth, innerHeight) + (innerWidth - Math.min(innerWidth, innerHeight)) / 2), Math.round(char3d.trk.y / TRK_S * Math.min(innerWidth, innerHeight) + (innerHeight - Math.min(innerWidth, innerHeight)) / 2)], yawDeg: (() => { const f = new THREE.Vector3(); xrCamera.getWorldDirection(f); return [Math.round(Math.atan2(f.x, -f.z) * 180 / Math.PI), Math.round(Math.asin(f.y) * 180 / Math.PI)]; })(), trk: char3d.trk && [Math.round(char3d.trk.x), Math.round(char3d.trk.y), Number(char3d.trk.score.toFixed(1)), char3d.trk.lost] };
   },
   trailScreen() { // test only: where the floor arrows are on the screen
     xrCamera.updateMatrixWorld();
