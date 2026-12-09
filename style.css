@@ -168,3 +168,5 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .name-input:focus { outline: none; border-color: var(--astro); }
 .list.board li.you { background: #e4daff; }
 .muted.small { font-size: 13px; }
+
+.scan-frame.soft { box-shadow: none; border-color: rgba(255, 255, 255, 0.85); border-style: dashed; }

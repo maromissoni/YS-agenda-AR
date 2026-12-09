@@ -30,7 +30,7 @@ Everything is free: hosting (GitHub Pages), world tracking (8th Wall XR Engine, 
 
 1. If they are still there from older versions, delete `lib/mindar`, `markers`, `print`, `targets.mind` and `lib/three/addons` in your repository (… menu → Delete). They are no longer used.
 2. Click **Add file → Upload files**, select **everything inside this folder** (Cmd+A) and drag it in. Use Chrome so the folders upload too.
-3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v25**.
+3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v26**.
 
 The first visit downloads about 9 MB (the AR engine), so use Wi-Fi the first time.
 
@@ -150,3 +150,10 @@ The car is the Nevera model and animation made for the YS Forum (Blender), conve
 **v25 notes**
 - **Penkala (and Tesla) now stand on the table and follow the object.** A small tracker follows the pen in the camera picture a dozen times a second; he is put where that spot meets the table, a hand's width behind the pen, with a soft shadow under him, so he stays glued to the pen when you or the pen move. He appears about as wide as the screen at that moment (big), and then keeps that size in the room.
 - **The Nevera drives the way the toy faces.** The app finds the blue toy in the camera picture, measures its long axis and tells the nose from the tail by shape (the nose is lower and narrower). Seen straight from the front or the back it can't tell, and then the car simply drives away from you. Best: look at the toy from the side or from above.
+
+**v26 notes (rescanning)**
+- **Any sign, any time.** While the arrows are showing you can scan another sign (floor sheet or wall sign) and the arrows redraw from there. No need to stop, and no need to tap *Move here*. The camera now looks at the **whole screen** for the QR code, not only the middle square.
+- **Scan next sign** button (next to *Show map*): shows a dashed frame for 15 seconds as a reminder to aim at the next sheet.
+- **Lost track?** If the phone's tracking jumps or slips (the picture jumps, the distance to the door leaps, "walking" faster than a person, or poor tracking for a while), the arrows hide and the banner says *Lost track of the room. Scan the nearest QR code on the floor to carry on*. Scanning any sign fixes it. The app no longer says "You've arrived" after such a jump.
+- **Floor sheets give the floor level and scale.** The sheet lies on the floor and its size is known (17 cm), so the arrows are put on the real floor and spaced in real metres (this stops them sliding about as you walk). To switch this off: in `content.json` under `navigation` add `"floorScale": false`.
+- **Tip:** polished, shiny floors (like the red tiles) are hard for phone tracking. On a long route (e.g. E to Room 1, 24 m) tape an extra sheet halfway along the lower corridor, and scan each one you pass.
