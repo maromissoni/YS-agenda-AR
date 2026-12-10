@@ -6,7 +6,7 @@
     {
       "title": "Session 1",
       "time": "12:00",
-      "room": "Room 6",
+      "room": "Room 1",
       "speaker": "Speaker name (placeholder)",
       "brief": "Placeholder brief: what the session is about, who it is for and what you take away.",
       "ahead": 8,
@@ -15,7 +15,7 @@
     {
       "title": "Session 2",
       "time": "12:00",
-      "room": "Room 7",
+      "room": "Room 1",
       "speaker": "Speaker name (placeholder)",
       "brief": "Placeholder brief: what the session is about, who it is for and what you take away.",
       "ahead": 25,
@@ -24,7 +24,7 @@
     {
       "title": "Session 3",
       "time": "12:00",
-      "room": "Room 10",
+      "room": "Room 1",
       "speaker": "Speaker name (placeholder)",
       "brief": "Placeholder brief: what the session is about, who it is for and what you take away.",
       "ahead": 4,
@@ -144,24 +144,6 @@
       "popModel": "models/kravata.glb",
       "_popModel_help": "popModel: a 3D model that pops out of the real object (the purple kravata). Its animation is made in app.js (showTie3D).",
       "confidence": 0.8
-    },
-    {
-      "id": "parachute",
-      "name": "Vrancic's parachute",
-      "modelClass": "Parachute",
-      "points": 150,
-      "line": "Good job finding my parachute! I'm Faust Vrancic from Sibenik.",
-      "fact": "In my book Machinae Novae (around 1615) I drew 'Homo Volans', a flying man under a square sail: an early parachute.",
-      "video": "videos/hunt_parachute.mp4"
-    },
-    {
-      "id": "torpedo",
-      "name": "The Rijeka torpedo",
-      "modelClass": "Torpedo",
-      "points": 150,
-      "line": "Good job finding my torpedo! I'm Ivan Lupis from Rijeka.",
-      "fact": "Together with Robert Whitehead I built the first self-propelled torpedo in Rijeka in 1866.",
-      "video": "videos/hunt_torpedo.mp4"
     }
   ],
   "sampleLeaderboard": [
@@ -183,7 +165,7 @@
     }
   ],
   "navigation": {
-    "_help": "Floor plan for the AR directions, in metres. x = to the right on the sketch, y = down on the sketch. Origin = sign A at reception. Measured from the hand sketch (1 grid dot = about 1 m): replace with paced distances when you have them.",
+    "_help": "Floor plan for the AR directions, in metres. x = to the right on the sketch, y = down on the sketch. Origin = sign A at reception. Paced on site (Dec 2026): E to D 7.25 m, D to C 6 m, C to B 15 m, B to the Room 1 door 1.9 m.",
     "qrSizeCm": 10,
     "signHeightM": 1.4,
     "corridorWidthM": 1.6,
@@ -205,22 +187,22 @@
       },
       "C": {
         "label": "Corner",
-        "x": 20.32,
+        "x": 22.6,
         "y": 0.16,
         "nx": -1,
         "ny": 0
       },
       "D": {
         "label": "Upper corridor",
-        "x": 20.0,
-        "y": -4.43,
+        "x": 22.28,
+        "y": -6.26,
         "nx": 0,
         "ny": 1
       },
       "E": {
         "label": "Room 7",
-        "x": 25.19,
-        "y": -4.43,
+        "x": 29.53,
+        "y": -6.26,
         "nx": 0,
         "ny": 1
       }
@@ -239,20 +221,20 @@
         "y": -0.86
       },
       "corner": {
-        "x": 19.86,
+        "x": 22.14,
         "y": 0.0
       },
       "upperCorner": {
-        "x": 19.86,
-        "y": -4.03
+        "x": 22.14,
+        "y": -5.86
       },
       "room7Front": {
-        "x": 25.19,
-        "y": -4.03
+        "x": 29.53,
+        "y": -5.86
       },
       "room7Door": {
-        "x": 25.19,
-        "y": -3.46
+        "x": 29.53,
+        "y": -5.29
       }
     },
     "edges": [

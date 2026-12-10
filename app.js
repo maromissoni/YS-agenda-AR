@@ -15,11 +15,11 @@ import * as THREE from 'three';
 
 window.THREE = THREE; // the XR engine's three.js module looks for THREE here
 
-const APP_VERSION = 'v27';
+const APP_VERSION = 'v29';
 
 // Size: when placed, the agenda card fills this share of the screen width (0.5 = half).
 // Larger = bigger agenda. With the brief open, card + brief together fill about twice this.
-const FIT_WIDTH = 0.5;
+const FIT_WIDTH = 0.65;
 const DEFAULT_DISTANCE_M = 1.5;
 const EYE_HEIGHT_M = 1.5; // height the phone is assumed to start at; sets the scale of the room
 
@@ -254,17 +254,18 @@ function frameDt() {
 // in the same frame. (In v10 they were web page elements laid over the camera, which lag a frame
 // behind the camera picture and seem to swim.)
 // Everything is laid out in the pixels of the agenda design: the stage is 1231 x 1727, the card
-// 1089 wide at (0, 367), the logo on its top-right corner, the brief to its right.
+// 1089 wide at (0, 367), the logo centred above it, the brief to its right.
 // When placed, the stage is sized so the card fills FIT_WIDTH of the screen width.
 
 const STAGE_W = 1231, STAGE_H = 1727;
 const CARD_BOX = { x: 0, y: 367, w: 1089 };
 const BACK_CARD_X = STAGE_W - CARD_BOX.w;         // the back is the front mirrored
-const LOGO_BOX = { x: 845.5, y: -14.5, w: 368.5, h: 440.6 };
-const BACK_LOGO_X = 17;
+const LOGO_BOX = { x: 360.25, y: -40, w: 368.5, h: 440.6 };      // centred above the card
+const BACK_LOGO_X = 502.25;                       // centred above the back of the card
 const BRIEF_BOX = { x: 1149, w: 900 };
-const SOLO = { dx: -414, dy: 658, scale: 1.9 };   // logo alone: big, in the middle of the stage
+const SOLO = { dx: 71.25, dy: 683.5, scale: 1.9 };   // logo alone: big, in the middle of the stage
 const SLIDE_PX = (BRIEF_BOX.x + BRIEF_BOX.w - STAGE_W) / 2; // shift so card + brief are centred
+const BRIEF_FIT = Math.min(1, (0.94 / FIT_WIDTH) * CARD_BOX.w / (BRIEF_BOX.x + BRIEF_BOX.w)); // card + brief fit 94% of the screen
 const OPEN_MS = 600, BRIEF_MS = 380;
 
 // Youth Speak visual identity (YouthSpeak V02 "Mozaik"): colours, type and mosaic tiles.
@@ -669,9 +670,9 @@ function updateStage() {
   layout(stage.backLogoMesh, blx, ly, LOGO_BOX.w, LOGO_BOX.h, 4, ls);
   stage.backLogoMesh.visible = stage.logoMesh.visible;
 
-  // Card: grows out of the logo's corner.
+  // Card: grows out of the logo above its middle.
   const ch = stage.cardH;
-  layout(stage.cardMesh, CARD_BOX.x, CARD_BOX.y, CARD_BOX.w, ch, 0, mix(0.15, 1, e), CARD_BOX.x + 0.94 * CARD_BOX.w, CARD_BOX.y + 0.02 * ch);
+  layout(stage.cardMesh, CARD_BOX.x, CARD_BOX.y, CARD_BOX.w, ch, 0, mix(0.15, 1, e), CARD_BOX.x + 0.5 * CARD_BOX.w, CARD_BOX.y + 0.02 * ch);
   stage.cardMesh.material.opacity = Math.min(1, e * 1.6);
   stage.cardMesh.visible = openT > 0.02;
   layout(stage.backMesh, BACK_CARD_X, CARD_BOX.y, CARD_BOX.w, ch, 0);
@@ -682,7 +683,10 @@ function updateStage() {
   layout(stage.briefMesh, BRIEF_BOX.x, CARD_BOX.y, BRIEF_BOX.w, stage.briefH, 0);
   stage.briefMesh.material.opacity = b;
   stage.briefMesh.visible = briefT > 0.02;
-  stage.front.position.x = -SLIDE_PX * b;
+  // With the bigger agenda, card + brief are wider than the screen: shrink them a little while the brief is open.
+  const k = mix(1, BRIEF_FIT, b);
+  stage.front.scale.set(k, k, 1);
+  stage.front.position.x = -SLIDE_PX * b * k;
 }
 
 // ---------------------------------------------------------------- placing it
@@ -1285,7 +1289,7 @@ function loadPersonFinder() {
   if (personWorker) personWorker.terminate();
   personState = 'loading';
   try {
-    personWorker = new Worker('person-worker.js?v=27');
+    personWorker = new Worker('person-worker.js?v=29');
   } catch (e) {
     console.warn('Person finder:', e);
     personState = 'error';
@@ -1927,7 +1931,7 @@ function ensureModel() {
   modelState = 'loading';
   updateChrome();
   try {
-    worker = new Worker('pen-worker.js?v=27');
+    worker = new Worker('pen-worker.js?v=29');
   } catch (e) {
     console.warn('Hunt worker:', e);
     setModelState('error');
@@ -3669,7 +3673,7 @@ function openLeaderboard() {
       if (!currentSheet || currentSheet.kind !== 'leaderboard') return;
       if (!rows.some((r) => r.you) && score() > 0) rows.push({ name: playerName(), points: score(), you: true });
       holder.replaceChildren(rows.length ? boardList(rows) : el('p', {}, 'No scores yet. Be the first!'));
-      status.textContent = `Live · ${rows.length} player${rows.length === 1 ? '' : 's'} · updates by itself`;
+      status.textContent = `Live · ${rows.length} player${rows.length === 1 ? '' : 's'}`;
     } catch (e) {
       status.textContent = 'Could not reach the leaderboard. Check the connection; it tries again by itself.';
     }
@@ -3817,7 +3821,7 @@ function stopNavigation() {
 function ensureQrWorker() {
   if (qrWorker) return;
   qrState = 'loading';
-  try { qrWorker = new Worker('qr-worker.js?v=27'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
+  try { qrWorker = new Worker('qr-worker.js?v=29'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
   qrWorker.onmessage = (e) => {
     const msg = e.data;
     qrBusy = false;

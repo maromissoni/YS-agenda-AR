@@ -30,7 +30,7 @@ Everything is free: hosting (GitHub Pages), world tracking (8th Wall XR Engine, 
 
 1. If they are still there from older versions, delete `lib/mindar`, `markers`, `print`, `targets.mind` and `lib/three/addons` in your repository (… menu → Delete). They are no longer used.
 2. Click **Add file → Upload files**, select **everything inside this folder** (Cmd+A) and drag it in. Use Chrome so the folders upload too.
-3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v27**.
+3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v29**.
 
 The first visit downloads about 9 MB (the AR engine), so use Wi-Fi the first time.
 
@@ -87,7 +87,7 @@ The `hunt-model` folder contains a detector with three classes: Nothing, Pen and
 
 **Tuning:** if it triggers on the wrong things, raise `huntConfidence` in `content.json` (for example 0.95). If it misses the real pen, lower it (for example 0.8).
 
-**Other objects:** the detector has the classes **Nothing, Pen, Car, Bulb, Tie**. The parachute and torpedo need their own photos and a retrain before they can be found. The bulb and the tie were learned from only a few photos, so they use a lower confidence (`"confidence": 0.8` on their hunt items in `content.json`; the others use `huntConfidence`, 0.9). If one is missed at the venue, send a 20–30 s video of it from all sides and it can be retrained.
+**Other objects:** the detector has the classes **Nothing, Pen, Car, Bulb, Tie**. (The parachute and torpedo were taken out of the hunt.) The bulb and the tie were learned from only a few photos, so they use a lower confidence (`"confidence": 0.8` on their hunt items in `content.json`; the others use `huntConfidence`, 0.9). If one is missed at the venue, send a 20–30 s video of it from all sides and it can be retrained.
 
 **Do it yourself instead (optional):** a model made in Google Teachable Machine (teachablemachine.withgoogle.com → Image Project → classes **Pen** and **Nothing** → Train → Export → Tensorflow.js) works too. Upload its `model.json`, `metadata.json` and `weights.bin` into `hunt-model`, replacing these.
 
