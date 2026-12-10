@@ -165,7 +165,7 @@
     }
   ],
   "navigation": {
-    "_help": "Floor plan for the AR directions, in metres. x = to the right on the sketch, y = down on the sketch. Origin = sign A at reception. Paced on site (Dec 2026): E to D 7.25 m, D to C 6 m, C to B 15 m, B to the Room 1 door 1.9 m.",
+    "_help": "Floor plan for the AR directions, in metres. x = to the right on the sketch, y = down on the sketch. Origin = sign A at reception. Paced on site (Dec 2026): E to D 8 m, D to C 8 m, C to B 17 m, B to the Room 1 door 1.9 m.",
     "qrSizeCm": 10,
     "signHeightM": 1.4,
     "corridorWidthM": 1.6,
@@ -187,22 +187,22 @@
       },
       "C": {
         "label": "Corner",
-        "x": 22.6,
+        "x": 24.6,
         "y": 0.16,
         "nx": -1,
         "ny": 0
       },
       "D": {
         "label": "Upper corridor",
-        "x": 22.28,
-        "y": -6.26,
+        "x": 24.28,
+        "y": -8.26,
         "nx": 0,
         "ny": 1
       },
       "E": {
         "label": "Room 7",
-        "x": 29.53,
-        "y": -6.26,
+        "x": 32.28,
+        "y": -8.26,
         "nx": 0,
         "ny": 1
       }
@@ -221,20 +221,20 @@
         "y": -0.86
       },
       "corner": {
-        "x": 22.14,
+        "x": 24.14,
         "y": 0.0
       },
       "upperCorner": {
-        "x": 22.14,
-        "y": -5.86
+        "x": 24.14,
+        "y": -7.86
       },
       "room7Front": {
-        "x": 29.53,
-        "y": -5.86
+        "x": 32.28,
+        "y": -7.86
       },
       "room7Door": {
-        "x": 29.53,
-        "y": -5.29
+        "x": 32.28,
+        "y": -7.29
       }
     },
     "edges": [
