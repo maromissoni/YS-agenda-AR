@@ -2,7 +2,7 @@
 // It uses the processor (WebAssembly), not the graphics chip, so it never competes with the AR camera
 // and can never freeze the screen.
 /* global tf */
-importScripts('lib/tf/tf.min.js?v=26', 'lib/tf/tf-backend-wasm.min.js?v=26');
+importScripts('lib/tf/tf.min.js?v=27', 'lib/tf/tf-backend-wasm.min.js?v=27');
 
 let model = null;
 let size = 224;

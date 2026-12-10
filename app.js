@@ -15,7 +15,7 @@ import * as THREE from 'three';
 
 window.THREE = THREE; // the XR engine's three.js module looks for THREE here
 
-const APP_VERSION = 'v26';
+const APP_VERSION = 'v27';
 
 // Size: when placed, the agenda card fills this share of the screen width (0.5 = half).
 // Larger = bigger agenda. With the brief open, card + brief together fill about twice this.
@@ -219,6 +219,7 @@ async function start() {
         updateCharacter3D();
         updateMegaphone(frameDt());
         updateCar3D();
+        updateTie3D();
         updateTiles();
       },
       onRender: () => {
@@ -1284,7 +1285,7 @@ function loadPersonFinder() {
   if (personWorker) personWorker.terminate();
   personState = 'loading';
   try {
-    personWorker = new Worker('person-worker.js?v=26');
+    personWorker = new Worker('person-worker.js?v=27');
   } catch (e) {
     console.warn('Person finder:', e);
     personState = 'error';
@@ -1926,7 +1927,7 @@ function ensureModel() {
   modelState = 'loading';
   updateChrome();
   try {
-    worker = new Worker('pen-worker.js?v=26');
+    worker = new Worker('pen-worker.js?v=27');
   } catch (e) {
     console.warn('Hunt worker:', e);
     setModelState('error');
@@ -1964,6 +1965,7 @@ function startScanning() {
   scanning = true;
   if (modelState !== 'ready') ensureModel();
   for (const item of content.hunt) if (item.model) loadCarModel(item.model).catch(() => {}); // ready before it is found
+  for (const item of content.hunt) if (item.popModel) loadGlb(item.popModel).catch(() => {});
   updateChrome();
 }
 
@@ -2002,7 +2004,7 @@ function handlePrediction(probs, ms) {
   window.__lastPrediction = { label, p: probs[best], ms };
   if (!scanning) return;
   const item = content.hunt.find((h) => String(h.modelClass || '').trim().toLowerCase() === label);
-  const threshold = content.huntConfidence || 0.9;
+  const threshold = (item && item.confidence) || content.huntConfidence || 0.9; // an object can have its own (content.json -> hunt -> confidence)
   if (item && probs[best] >= threshold) {
     const n = (streaks.get(item.id) || 0) + 1;
     streaks.clear();
@@ -3011,6 +3013,204 @@ function removeCar3D() {
   // the cloned materials are kept (they share GPU programs); the cloned geometry is shared with the loaded model
 }
 
+
+// ---------------------------------------------------------------- the kravata popping out of the real tie
+// When the camera finds the rolled-up tie, a big purple 3D kravata (models/kravata.glb, the "Purple Kravata 3D"
+// model) bursts out of it: it shoots up spinning in a spray of mosaic tiles, hangs there turning and swaying while
+// the story is on screen, then spins faster and dives back into the real tie with a last burst. It follows the
+// real tie like Penkala follows the pen (the same little tracker) and stands on the same table.
+const TIE_POP_S = 0.95, TIE_HOLD_S = 6.2, TIE_DIVE_S = 1.0;       // timeline (seconds)
+const TIE_SCREEN_H = 0.36;                                         // how tall it is drawn, as a part of the screen height
+const TIE_TILES = 22;
+let tie3d = null;
+const glbCache = new Map();
+async function loadGlb(url) {
+  if (!glbCache.has(url)) {
+    const pr = (async () => {
+      if (!GLTFLoaderClass) ({ GLTFLoader: GLTFLoaderClass } = await import('./lib/three/loaders/GLTFLoader.js'));
+      return new Promise((resolve, reject) => new GLTFLoaderClass().load(url, resolve, undefined, reject));
+    })();
+    pr.catch(() => glbCache.delete(url));
+    glbCache.set(url, pr);
+  }
+  return glbCache.get(url);
+}
+
+async function showTie3D(item, newly) {
+  removeTie3D();
+  if (!xrScene || !xrCamera) return false;
+  const token = {};
+  tie3d = { token, loading: true };
+  const { point } = objectPoint();
+  const planeY = point.y;
+  // lock onto the tie in the picture right away (the model may take a moment to load)
+  const rgba = grabSquare(TRK_S);
+  const trk = rgba ? trkInit(toGray(rgba, TRK_S)) : null;
+  const at = point.clone();
+  if (trk) { const [nx, ny] = squareToNdc(trk.x, trk.y, TRK_S); rayToPlane(nx, ny, planeY, at); }
+  let gltf, lights;
+  try {
+    [gltf, lights] = await Promise.all([loadGlb(item.popModel), carEnvironment()]);
+  } catch (e) {
+    console.warn('Kravata model:', e);
+    if (tie3d && tie3d.token === token) { tie3d = null; showRewardActions(); }
+    return false;
+  }
+  if (!tie3d || tie3d.token !== token) return false;
+
+  const model = gltf.scene.clone(true);
+  const mats = [];
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+    const m = new THREE.MeshPhysicalMaterial({ map: o.material.map, roughness: 0.55, metalness: 0, sheen: 0.6, sheenRoughness: 0.5,
+      sheenColor: new THREE.Color(0x9c7fe8), clearcoat: 0.15, clearcoatRoughness: 0.6, side: THREE.DoubleSide, transparent: true });
+    if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
+    m.envMap = lights.env; m.envMapIntensity = 1.1;
+    o.material = m; o.renderOrder = 7; o.frustumCulled = false;
+    mats.push(m);
+  });
+  const box = new THREE.Box3().setFromObject(model);
+  const size = box.getSize(new THREE.Vector3()), mid = box.getCenter(new THREE.Vector3());
+  model.position.sub(mid);                            // turn about its own middle
+  const spin = new THREE.Group(); spin.add(model);
+  const holder = new THREE.Group(); holder.add(spin);
+  // as tall as part of the screen at the tie's distance
+  const dist = Math.max(0.2, Math.hypot(at.x - xrCamera.position.x, at.z - xrCamera.position.z));
+  const halfH = 1 / Math.max(0.2, xrCamera.projectionMatrix.elements[5]);           // tan of half the upward view
+  const height = TIE_SCREEN_H * 2 * halfH * Math.hypot(dist, xrCamera.position.y - planeY);
+  const scale = height / Math.max(size.y, 1e-6);
+  spin.scale.setScalar(scale);
+  xrScene.add(holder, lights.hemi, lights.sun);
+
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.45),
+    new THREE.MeshBasicMaterial({ map: shadowTexture(), transparent: true, depthWrite: false, opacity: 0, toneMapped: false }));
+  shadow.rotation.x = -Math.PI / 2; shadow.renderOrder = 5;
+  shadow.scale.setScalar(size.x * scale * 3.2);
+  xrScene.add(shadow);
+
+  const points = new THREE.Sprite(new THREE.SpriteMaterial({ map: pointsTexture(newly, item.points), transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+  points.renderOrder = 8; points.visible = false;
+  xrScene.add(points);
+
+  // mosaic tiles for the bursts
+  const kinds = ['drop', 'leaf', 'quarter', 'half', 'circle', 'ring', 'square', 'dot'];
+  const colours = [YS.astro, YS.marsh, YS.gold, YS.orange, YS.palinic, YS.gold];
+  const bits = [];
+  for (let i = 0; i < TIE_TILES; i++) {
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tileTexture(kinds[i % kinds.length], colours[i % colours.length]), transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+    sp.renderOrder = 9; sp.visible = false;
+    xrScene.add(sp);
+    bits.push({ sp, t0: -1, life: 1, from: new THREE.Vector3(), vel: new THREE.Vector3(), size: 0.1, spin: 0 });
+  }
+
+  Object.assign(tie3d, { loading: false, item, holder, spin, model, mats, shadow, points, bits, scale, height, planeY,
+    trk, trkAt: 0, at, atSmooth: at.clone(), start: performance.now(), lastAt: performance.now(), done: false, burst2: false });
+  tieBurst(tie3d, 0, height * 0.9);
+  return true;
+}
+
+// Sends the mosaic tiles flying out of the tie, starting at time t (seconds into the animation).
+function tieBurst(c, t, reach) {
+  for (const b of c.bits) {
+    const a = Math.random() * Math.PI * 2, up = 0.6 + Math.random() * 1.4;
+    b.t0 = t + Math.random() * 0.12; b.life = 0.9 + Math.random() * 0.8;
+    b.vel.set(Math.cos(a), up, Math.sin(a)).normalize().multiplyScalar(reach * (0.9 + Math.random() * 1.1));
+    b.size = c.height * (0.06 + Math.random() * 0.08); b.spin = (Math.random() - 0.5) * 8;
+  }
+}
+
+const _tieR = new THREE.Vector3();
+function updateTie3D() {
+  const c = tie3d;
+  if (!c || c.loading) return;
+  const now = performance.now();
+  const t = c.frozen !== undefined ? c.frozen : (now - c.start) / 1000;
+  const dtf = Math.min(0.1, (now - c.lastAt) / 1000); c.lastAt = now;
+  // follow the real tie (the tracker, a dozen times a second)
+  if (c.trk && now - c.trkAt > TRK_EVERY_MS) {
+    c.trkAt = now;
+    const rgba = grabSquare(TRK_S);
+    if (rgba) {
+      trkStep(c.trk, toGray(rgba, TRK_S));
+      if (c.trk.lost === 0) { const [nx, ny] = squareToNdc(c.trk.x, c.trk.y, TRK_S); rayToPlane(nx, ny, c.planeY, c.at); }
+    }
+  }
+  c.atSmooth.lerp(c.at, 1 - Math.exp(-dtf / 0.08));
+  const base = c.atSmooth, H = c.height;
+  const hover = c.planeY + H * 0.5;                   // its middle hangs here: the tip of the blade just above the tie
+  const end = TIE_POP_S + TIE_HOLD_S;
+  let y, s, turn, fade = 1, tilt = 0;
+  if (t < TIE_POP_S) {                                // 1. pops out, spinning up
+    const k = t / TIE_POP_S;
+    s = easeOutBack(Math.min(1, k * 1.15));
+    y = c.planeY + (hover - c.planeY) * easeOutCubic(k);
+    turn = (1 - easeOutCubic(k)) * Math.PI * 4;
+  } else if (t < end) {                               // 2. hangs there: turns to show both sides, sways, bobs
+    const h = t - TIE_POP_S;
+    s = 1;
+    y = hover + Math.sin(h * 1.8) * H * 0.025;
+    turn = Math.sin(h * 0.9) * 1.1;
+    tilt = Math.sin(h * 2.3) * 0.08;
+  } else {                                            // 3. spins faster and dives back into the tie
+    const k = Math.min(1, (t - end) / TIE_DIVE_S);
+    const e = k * k;
+    s = Math.max(0.001, 1 - e);
+    y = hover + (c.planeY - hover) * e;
+    turn = Math.sin(TIE_HOLD_S * 0.9) * 1.1 + e * Math.PI * 6;
+    fade = 1 - Math.max(0, (k - 0.85) / 0.15);
+    if (!c.burst2 && k > 0.8) { c.burst2 = true; tieBurst(c, t, H * 0.7); }
+  }
+  // face the phone, plus the turn
+  const face = Math.atan2(xrCamera.position.x - base.x, xrCamera.position.z - base.z);
+  c.holder.position.set(base.x, y, base.z);
+  c.holder.rotation.set(0, face, 0);
+  c.spin.rotation.set(0, turn, tilt);
+  c.spin.scale.setScalar(c.scale * s);
+  for (const m of c.mats) m.opacity = fade;
+  c.shadow.position.set(base.x, c.planeY + 0.003, base.z);
+  c.shadow.material.opacity = Math.min(1, s) * 0.8 * fade;
+
+  // "+100" above it while it hangs there
+  const pt = t - (TIE_POP_S + 0.2);
+  if (pt > 0 && pt < 4.2) {
+    const leave = Math.max(0, (pt - 3.3) / 0.9);
+    c.points.visible = true;
+    c.points.scale.setScalar(H * 0.34 * easeOutBack(Math.min(1, pt / 0.6)));
+    _tieR.set(1, 0, 0).applyQuaternion(xrCamera.quaternion); _tieR.y = 0; _tieR.normalize();   // the screen's left, along the floor
+    c.points.position.set(base.x - _tieR.x * H * 0.42, y + H * 0.25 + leave * H * 0.2, base.z - _tieR.z * H * 0.42);
+    c.points.material.opacity = 1 - leave;
+  } else c.points.visible = false;
+
+  // the tiles
+  for (const b of c.bits) {
+    const bt = t - b.t0;
+    if (b.t0 < 0 || bt < 0 || bt > b.life) { b.sp.visible = false; continue; }
+    const k = bt / b.life;
+    b.sp.visible = true;
+    b.sp.position.set(base.x + b.vel.x * bt, c.planeY + H * 0.1 + b.vel.y * bt - 2.2 * H * bt * bt, base.z + b.vel.z * bt);
+    b.sp.scale.setScalar(b.size * (k < 0.15 ? k / 0.15 : 1) * (1 - k * 0.4));
+    b.sp.material.rotation = b.spin * bt;
+    b.sp.material.opacity = 1 - Math.max(0, (k - 0.6) / 0.4);
+  }
+
+  if (t >= end + TIE_DIVE_S + 0.9 && !c.done) {
+    c.done = true;
+    c.holder.visible = false; c.shadow.visible = false;
+    if (rewardState && rewardState.tie) showRewardActions();
+  }
+}
+
+function removeTie3D() {
+  const c = tie3d;
+  tie3d = null;
+  if (!c || c.loading) return;
+  for (const o of [c.holder, c.shadow, c.points, ...c.bits.map((b) => b.sp)]) if (o.parent) o.parent.remove(o);
+  if (carLights && !car3d) { carLights.hemi.parent && carLights.hemi.parent.remove(carLights.hemi); carLights.sun.parent && carLights.sun.parent.remove(carLights.sun); }
+  c.points.material.map.dispose(); c.shadow.geometry.dispose(); c.shadow.material.map.dispose();
+  // the materials are kept alive (shared GPU programs); the model's geometry is shared with the loaded file
+}
+
 // ---------------------------------------------------------------- mosaic stickers on the floor and walls
 // All the time, pieces of the Youth Speak mosaic (drop, leaf, quarter, half, circle, ring, square, dot) in the
 // identity colours pop up on the floor and on the walls around you, stay a few seconds and fade away.
@@ -3196,6 +3396,15 @@ function showReward(item) {
   updateChrome();
 
   const canvas = $('#reward-canvas');
+  if (item.popModel) {
+    // The kravata: a 3D tie pops out of the real one; the line and fact stay on screen.
+    reward.classList.add('ar');
+    canvas.hidden = true;
+    rewardState = { item, video: null, raf: 0, lastTime: -1, inRoom: true, tie: true };
+    setRewardLine([item.line, item.fact].filter(Boolean).join('  '));
+    showTie3D(item, newly);
+    return;
+  }
   if (item.model) {
     // A 3D model with its own animation (the car): it plays in the room, the line and fact stay on screen.
     reward.classList.add('ar');
@@ -3282,6 +3491,7 @@ function closeReward(refresh = true) {
   rewardOpen = false;
   closeCharacter3D();
   closeCar3D();
+  removeTie3D();
   $('#reward').hidden = true;
   if (refresh) updateChrome();
 }
@@ -3607,7 +3817,7 @@ function stopNavigation() {
 function ensureQrWorker() {
   if (qrWorker) return;
   qrState = 'loading';
-  try { qrWorker = new Worker('qr-worker.js?v=26'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
+  try { qrWorker = new Worker('qr-worker.js?v=27'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
   qrWorker.onmessage = (e) => {
     const msg = e.data;
     qrBusy = false;
@@ -4304,6 +4514,14 @@ window.__ysf = {
       box: (() => { const b = new THREE.Box3(); for (const q of car3d.parts) b.expandByObject(q.mesh); return [r(b.min), r(b.max)]; })(),
       mat: car3d.parts[0].mesh.material.type };
   },
+  get tie() {
+    const c = tie3d; if (!c) return null; if (c.loading) return { loading: true };
+    const r = (v) => v.toArray().map((n) => Number(n.toFixed(3)));
+    const v = c.holder.position.clone().project(xrCamera);
+    return { t: Number(((performance.now() - c.start) / 1000).toFixed(2)), done: c.done, at: r(c.at), pos: r(c.holder.position), height: Number(c.height.toFixed(3)),
+      scale: Number(c.spin.scale.x.toFixed(4)), screen: [Math.round((v.x + 1) / 2 * innerWidth), Math.round((1 - v.y) / 2 * innerHeight)], tiles: c.bits.filter((b) => b.sp.visible).length, points: c.points.visible };
+  },
+  freezeTie(t) { if (tie3d && !tie3d.loading) tie3d.frozen = t; }, // test only: hold the kravata animation at t seconds
   freezeCar(t) { if (car3d && !car3d.loading) car3d.frozen = t; }, // test only: hold the car animation at t seconds
   bigCar() { content.hunt.find((h) => h.id === 'car').modelLengthM = 0.45; }, // test only: a bigger car to look at
   get tiles() { return tiles.list.map((t) => ({ floor: Math.abs(t.mesh.position.y) < 0.01, pos: t.mesh.position.toArray().map((n) => Number(n.toFixed(2))) })); },

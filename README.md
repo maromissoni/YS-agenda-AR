@@ -6,7 +6,7 @@ An AR agenda and scavenger hunt that runs in the phone's browser (Safari on iPho
 
 **AR directions:** on a session's brief, tap **Directions to the room**. The screen says *Look at the floor for the Youth Speak QR code*: aim the square at a **floor sheet** (A4, QR code flat on the floor) or a **wall sign** and the app finds where you are and which way you face. A row of big **Astro-purple arrowheads** (just the pointed part, like the logo's arrow) then lies on the floor along the route; the **yellow tip** of each one pulses, and the pulse runs towards the door. They stay where they are until you scan the next sign, which redraws them from your new position. Only the next ~5–8 m are drawn, so any phone drift is hardly visible. If the phone loses tracking (the picture jumps), the arrows hide and ask for a new scan. Hold the phone tilted down to see them. **Show map** opens the floor plan as a backup. Rooms not on the floor plan (now Room 6 and Room 10) still get the simple map.
 
-**Tesla:** for the light bulb, Nikola Tesla appears next to it like Penkala does, talking with subtitles ("Thank you for turning on my light bulb…"). He is made from the 1890 photo and the voice recording: his jaw moves with the voice and his head moves a little (`videos/tesla.mp4`). The object detector does not know the light bulb yet: it needs 20–30 photos or a short video of the real bulb (and a few of the same spot without it) to be trained.
+**Tesla:** for the light bulb, Nikola Tesla appears next to it like Penkala does, talking with subtitles ("Thank you for turning on my light bulb…"). He is made from the 1890 photo and the voice recording: his jaw moves with the voice and his head moves a little (`videos/tesla.mp4`). The detector now knows the light bulb in its holder (trained from 5 photos).
 
 **Mosaic stickers:** all the time, pieces of the Youth Speak mosaic (drop, leaf, quarter, half, circle, ring, square, dot) in the identity colours pop up on the floor and on the walls around you, stay a few seconds and fade. On the wall the agenda is on (once placed) and on any surface the room tracking finds. Change them in *mosaic stickers* in `app.js`: `TILE_EVERY_MS` (how often), `TILE_MAX` (how many at once), `TILE_LIFE_MS`, `TILE_SIZE_M`.
 
@@ -30,7 +30,7 @@ Everything is free: hosting (GitHub Pages), world tracking (8th Wall XR Engine, 
 
 1. If they are still there from older versions, delete `lib/mindar`, `markers`, `print`, `targets.mind` and `lib/three/addons` in your repository (… menu → Delete). They are no longer used.
 2. Click **Add file → Upload files**, select **everything inside this folder** (Cmd+A) and drag it in. Use Chrome so the folders upload too.
-3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v26**.
+3. Click **Commit changes**. Wait 1–2 minutes and reload the link on your phone. The start screen shows **Version v27**.
 
 The first visit downloads about 9 MB (the AR engine), so use Wi-Fi the first time.
 
@@ -87,7 +87,7 @@ The `hunt-model` folder contains a detector with three classes: Nothing, Pen and
 
 **Tuning:** if it triggers on the wrong things, raise `huntConfidence` in `content.json` (for example 0.95). If it misses the real pen, lower it (for example 0.8).
 
-**Other objects:** the detector has the classes **Pen** and **Nothing**. The tie, parachute and torpedo need their own videos and a retrain before they can be found.
+**Other objects:** the detector has the classes **Nothing, Pen, Car, Bulb, Tie**. The parachute and torpedo need their own photos and a retrain before they can be found. The bulb and the tie were learned from only a few photos, so they use a lower confidence (`"confidence": 0.8` on their hunt items in `content.json`; the others use `huntConfidence`, 0.9). If one is missed at the venue, send a 20–30 s video of it from all sides and it can be retrained.
 
 **Do it yourself instead (optional):** a model made in Google Teachable Machine (teachablemachine.withgoogle.com → Image Project → classes **Pen** and **Nothing** → Train → Export → Tensorflow.js) works too. Upload its `model.json`, `metadata.json` and `weights.bin` into `hunt-model`, replacing these.
 
@@ -157,3 +157,7 @@ The car is the Nevera model and animation made for the YS Forum (Blender), conve
 - **Lost track?** If the phone's tracking jumps or slips (the picture jumps, the distance to the door leaps, "walking" faster than a person, or poor tracking for a while), the arrows hide and the banner says *Lost track of the room. Scan the nearest QR code on the floor to carry on*. Scanning any sign fixes it. The app no longer says "You've arrived" after such a jump.
 - **Floor sheets give the floor level and scale.** The sheet lies on the floor and its size is known (17 cm), so the arrows are put on the real floor and spaced in real metres (this stops them sliding about as you walk). To switch this off: in `content.json` under `navigation` add `"floorScale": false`.
 - **Tip:** polished, shiny floors (like the red tiles) are hard for phone tracking. On a long route (e.g. E to Room 1, 24 m) tape an extra sheet halfway along the lower corridor, and scan each one you pass.
+
+**v27 notes (kravata and Tesla)**
+- **The kravata:** when the camera finds the rolled-up tie, the big purple 3D kravata (`models/kravata.glb`, the "Purple Kravata 3D" model) pops out of it in a burst of mosaic tiles, spinning up. It hangs there turning and swaying while the story is on screen (+100 beside it), then spins faster and dives back into the real tie with a last burst. It follows the real tie like Penkala follows the pen. The hunt item uses `"popModel": "models/kravata.glb"`; the timing is at the top of the kravata section in `app.js` (TIE_POP_S, TIE_HOLD_S, TIE_DIVE_S) and its size is TIE_SCREEN_H (part of the screen height).
+- **Tesla's light bulb:** the camera now finds the bulb, and Tesla appears beside it and talks, like Penkala at the pen.

@@ -132,16 +132,18 @@
           }
         ]
       },
-      "_bulb_help": "The object detector does not know the light bulb yet (class \"Bulb\"): it needs photos of the real bulb to be trained."
+      "confidence": 0.8
     },
     {
       "id": "tie",
-      "name": "The necktie (kravata)",
+      "name": "The kravata",
       "modelClass": "Tie",
       "points": 100,
-      "line": "Good job finding the tie!",
-      "fact": "In the 1600s Croatian soldiers in France wore knotted neck scarves. The French called them 'cravates', after the Croats.",
-      "video": "videos/hunt_tie.mp4"
+      "line": "You found the kravata!",
+      "fact": "In the 1600s Croatian soldiers in Paris wore knotted scarves around their necks. The French called them 'cravates', after the Croats: the necktie was born.",
+      "popModel": "models/kravata.glb",
+      "_popModel_help": "popModel: a 3D model that pops out of the real object (the purple kravata). Its animation is made in app.js (showTie3D).",
+      "confidence": 0.8
     },
     {
       "id": "parachute",

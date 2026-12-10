@@ -2,9 +2,11 @@
   "labels": [
     "Nothing",
     "Pen",
-    "Car"
+    "Car",
+    "Bulb",
+    "Tie"
   ],
   "imageSize": 224,
   "modelName": "youthspeak-hunt",
-  "notes": "MobileNetV2 (ImageNet, ONNX Model Zoo, Apache-2.0) features + trained head: Nothing / Pen / Car"
+  "notes": "MobileNetV2 (ImageNet, ONNX Model Zoo, Apache-2.0) features + trained head: Nothing / Pen / Car / Bulb / Tie"
 }
