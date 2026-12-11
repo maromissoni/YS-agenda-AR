@@ -15,7 +15,7 @@ import * as THREE from 'three';
 
 window.THREE = THREE; // the XR engine's three.js module looks for THREE here
 
-const APP_VERSION = 'v30';
+const APP_VERSION = 'v31';
 
 // Size: when placed, the agenda card fills this share of the screen width (0.5 = half).
 // Larger = bigger agenda. With the brief open, card + brief together fill about twice this.
@@ -1289,7 +1289,7 @@ function loadPersonFinder() {
   if (personWorker) personWorker.terminate();
   personState = 'loading';
   try {
-    personWorker = new Worker('person-worker.js?v=30');
+    personWorker = new Worker('person-worker.js?v=31');
   } catch (e) {
     console.warn('Person finder:', e);
     personState = 'error';
@@ -1931,7 +1931,7 @@ function ensureModel() {
   modelState = 'loading';
   updateChrome();
   try {
-    worker = new Worker('pen-worker.js?v=30');
+    worker = new Worker('pen-worker.js?v=31');
   } catch (e) {
     console.warn('Hunt worker:', e);
     setModelState('error');
@@ -3821,7 +3821,7 @@ function stopNavigation() {
 function ensureQrWorker() {
   if (qrWorker) return;
   qrState = 'loading';
-  try { qrWorker = new Worker('qr-worker.js?v=30'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
+  try { qrWorker = new Worker('qr-worker.js?v=31'); } catch (e) { console.warn('QR reader:', e); qrState = 'error'; return; }
   qrWorker.onmessage = (e) => {
     const msg = e.data;
     qrBusy = false;

@@ -6,7 +6,7 @@
 // Everything runs on the processor (WebAssembly), so it never competes with the AR camera.
 // Pictures stay on the phone: nothing is sent anywhere or stored.
 /* global tf */
-importScripts('lib/tf/tf.min.js?v=30', 'lib/tf/tf-backend-wasm.min.js?v=30');
+importScripts('lib/tf/tf.min.js?v=31', 'lib/tf/tf-backend-wasm.min.js?v=31');
 
 let body = null, hand = null, face = null;
 const POSE = 192, HAND = 224, FACE = 192;

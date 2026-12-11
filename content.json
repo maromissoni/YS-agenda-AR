@@ -143,7 +143,7 @@
       "fact": "In the 1600s Croatian soldiers in Paris wore knotted scarves around their necks. The French called them 'cravates', after the Croats: the necktie was born.",
       "popModel": "models/kravata.glb",
       "_popModel_help": "popModel: a 3D model that pops out of the real object (the purple kravata). Its animation is made in app.js (showTie3D).",
-      "confidence": 0.8
+      "confidence": 0.7
     }
   ],
   "sampleLeaderboard": [
